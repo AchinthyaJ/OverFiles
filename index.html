@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Overfiles</title>
+    <style>
+      :root { color-scheme: light; background: #f2f2f2; color: #171717; }
+      :root.dark { color-scheme: dark; background: #101010; color: #fafafa; }
+      html, body, #root { margin: 0; height: 100%; font-family: system-ui, sans-serif; }
+      .boot-status { padding: 24px; font-size: 13px; }
+    </style>
+    <script>
+      performance.mark('overfiles-document');
+      try {
+        const theme = localStorage.getItem('rf.theme') || 'system';
+        document.documentElement.classList.toggle('dark', theme === 'dark' ||
+          (theme === 'system' && matchMedia('(prefers-color-scheme: dark)').matches));
+      } catch {}
+    </script>
+  </head>
+  <body class="overflow-hidden select-none antialiased">
+    <div id="root"><div class="boot-status" role="status">Opening Overfiles…</div></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

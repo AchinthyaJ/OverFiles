@@ -1,0 +1,36 @@
+<!doctype html><html><head><meta charset="UTF-8"><title>Overfiles UI smoke test</title></head><body><div id="root"></div>
+<script>
+// Isolated browser fixture: every native operation is mocked; no real files change.
+const callbacks = new Map(); let nextCallback = 1;
+const entries = Array.from({length:10000}, (_, i) => ({path:`/fixture/file_${String(i).padStart(5,'0')}.txt`,name:`file_${String(i).padStart(5,'0')}.txt`,kind:'file',size:100,modifiedMs:1700000000000,mimeType:'text/plain',extension:'txt',isHidden:false,isSymlink:false,isExecutable:false,hasThumbnail:false,permissionsText:'rw-r--r--',mode:420,owner:'fixture',group:'fixture',createdMs:null,accessedMs:null,symlinkTarget:null,isReadOnly:false,trashOriginalPath:null,trashDeletedAtMs:null,trashInfoName:null}));
+window.__fixtureErrors = [];
+window.addEventListener('error', e => window.__fixtureErrors.push(e.message));
+window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {unregisterListener(){}};
+window.__TAURI_INTERNALS__ = {
+  metadata: {currentWindow:{label:'main'},currentWebview:{label:'main'}},
+  transformCallback(cb){const id=nextCallback++; callbacks.set(id,cb); return id;},
+  unregisterCallback(id){callbacks.delete(id);},
+  convertFileSrc(path){return path;},
+  async invoke(cmd,args={}) {
+    switch(cmd){
+      case 'get_xdg_dirs': return {home:'/fixture',documents:'/fixture',downloads:'/fixture',desktop:null,pictures:null,music:null,videos:null,trash:'/trash'};
+      case 'get_initial_path': return '/fixture';
+      case 'list_mounts': return [];
+      case 'list_undo_records': return [];
+      case 'clipboard_get': return null;
+      case 'path_exists': return true;
+      case 'mark_startup_ready': return performance.now();
+      case 'list_directory': {
+        const data = args.path.startsWith('overfiles:') ? [] : entries.map(e => ({...e,path:args.path+'/'+e.name}));
+        args.onChunk.onmessage({requestId:args.requestId,path:args.path,entries:data,done:true,totalSoFar:data.length,elapsedMs:1});
+        return;
+      }
+      case 'search_directory': args.onHit.onmessage({searchId:args.searchId,entries:entries.filter(e => e.name.includes(args.query)).slice(0,50),done:true,scanned:10000}); return;
+      case 'plugin:event|listen': return 1;
+      case 'plugin:window|is_maximized': return false;
+      case 'list_apps_for_mime': return [];
+      default: return null;
+    }
+  }
+};
+</script><script type="module" src="/src/main.tsx"></script></body></html>

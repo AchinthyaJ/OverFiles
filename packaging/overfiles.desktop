@@ -1,0 +1,14 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Overfiles
+GenericName=File Manager
+Comment=Modern Linux file manager built with Rust, Tauri 2, and Liquid Glass
+Exec=overfiles %U
+Icon=system-file-manager
+Terminal=false
+Categories=System;FileTools;FileManager;
+MimeType=inode/directory;
+StartupNotify=true
+StartupWMClass=overfiles
+Keywords=files;folders;explorer;filesystem;

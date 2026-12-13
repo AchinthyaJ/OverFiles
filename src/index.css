@@ -1,0 +1,98 @@
+@import "tailwindcss" source(none);
+@source "./App.tsx";
+@source "./components/*.tsx";
+@source "./components/static-ui";
+@source "../index.html";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    color-scheme: light;
+    --rf-bg: #f2f2f2;
+    --rf-panel: rgba(255, 255, 255, 0.72);
+    --rf-panel-solid: rgba(250, 250, 250, 0.9);
+    --rf-border: rgba(0, 0, 0, 0.08);
+    --rf-text: #171717;
+    --rf-muted: #737373;
+    --rf-accent: #171717;
+  }
+
+  .dark {
+    color-scheme: dark;
+    --rf-bg: #101010;
+    --rf-panel: rgba(24, 24, 24, 0.72);
+    --rf-panel-solid: rgba(22, 22, 22, 0.9);
+    --rf-border: rgba(255, 255, 255, 0.09);
+    --rf-text: #fafafa;
+    --rf-muted: #a3a3a3;
+    --rf-accent: #f5f5f5;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    font-family:
+      -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI",
+      system-ui, sans-serif;
+    background: transparent;
+  }
+}
+
+.rf-scroll::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.rf-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.rf-scroll::-webkit-scrollbar-thumb {
+  background: rgba(130, 130, 130, 0.28);
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+.rf-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(130, 130, 130, 0.48);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+/* File-manager controls respond immediately; no decorative motion or GPU blur. */
+*, *::before, *::after {
+  animation: none !important;
+  transition: none !important;
+  scroll-behavior: auto !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+@media print {
+  body.rf-printing-pdf * {
+    visibility: hidden !important;
+  }
+  body.rf-printing-pdf .rf-pdf-print-root,
+  body.rf-printing-pdf .rf-pdf-print-root * {
+    visibility: visible !important;
+  }
+  body.rf-printing-pdf .rf-pdf-print-root {
+    position: absolute !important;
+    inset: 0 !important;
+    overflow: visible !important;
+    height: auto !important;
+    background: white !important;
+    padding: 0 !important;
+  }
+  body.rf-printing-pdf .rf-pdf-page {
+    break-after: page;
+    box-shadow: none !important;
+    margin: 0 auto !important;
+  }
+}

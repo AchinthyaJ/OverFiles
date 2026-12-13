@@ -1,0 +1,43 @@
+[package]
+name = "overfiles"
+version = "0.1.0"
+description = "Modern Linux file manager built with Rust, Tauri 2, and Liquid Glass"
+authors = ["Overfiles"]
+edition = "2021"
+
+[lib]
+name = "overfiles_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2.13", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["fs", "io-util", "net", "process", "sync", "time", "rt-multi-thread", "macros"] }
+notify = "7"
+libc = "0.2"
+mime_guess = "2"
+infer = "0.16"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "ico", "tiff"] }
+blake3 = "1"
+quick-xml = "0.37"
+rayon = "1.10"
+gtk = "0.19"
+gdk = "0.19"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+opt-level = 3
+strip = true
+lto = "thin"
+codegen-units = 1
+debug = 0
