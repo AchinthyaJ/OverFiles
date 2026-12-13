@@ -3,6 +3,7 @@ name = "overfiles"
 version = "0.1.0"
 description = "Modern Linux file manager built with Rust, Tauri 2, and Liquid Glass"
 authors = ["Overfiles"]
+license = "MIT"
 edition = "2021"
 
 [lib]
