@@ -1,0 +1,19 @@
+# Maintainer: Overfiles
+# Built from the binary produced by the Tauri release workflow (.github/workflows/release.yml).
+pkgname=overfiles
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Modern Linux file manager built with Rust, Tauri 2, and Liquid Glass"
+arch=('x86_64')
+url="https://github.com/AchinthyaJ/OverFiles"
+license=('MIT')
+depends=('webkit2gtk-4.1' 'gtk3' 'librsvg')
+options=('!strip' '!debug')
+source=('overfiles' 'overfiles.desktop' 'icon.png')
+sha256sums=('SKIP' 'SKIP' 'SKIP')
+
+package() {
+  install -Dm755 "$srcdir/overfiles" "$pkgdir/usr/bin/overfiles"
+  install -Dm644 "$srcdir/overfiles.desktop" "$pkgdir/usr/share/applications/overfiles.desktop"
+  install -Dm644 "$srcdir/icon.png" "$pkgdir/usr/share/icons/hicolor/512x512/apps/overfiles.png"
+}

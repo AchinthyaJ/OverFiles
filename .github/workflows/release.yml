@@ -1,0 +1,118 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-22.04
+    outputs:
+      release-id: ${{ steps.tauri-action.outputs.releaseId }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            librsvg2-dev \
+            patchelf \
+            file
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build and release (deb, AppImage)
+        id: tauri-action
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: "Overfiles ${{ github.ref_name }}"
+          releaseBody: "See assets below to download and install this version."
+          releaseDraft: false
+          prerelease: false
+          args: --bundles deb,appimage
+
+      - name: Build Arch Linux package (.pkg.tar.zst)
+        run: |
+          set -euo pipefail
+          PKGVER="${GITHUB_REF_NAME#v}"
+
+          workdir="$(mktemp -d)"
+          cp src-tauri/target/release/overfiles "$workdir/"
+          cp packaging/overfiles.desktop "$workdir/"
+          cp icon.png "$workdir/"
+          cp packaging/arch/PKGBUILD "$workdir/"
+          sed -i "s/^pkgver=.*/pkgver=${PKGVER}/" "$workdir/PKGBUILD"
+
+          docker run --rm -v "$workdir:/pkgbuild" archlinux:latest bash -c "
+            set -e
+            pacman -Sy --noconfirm --needed fakeroot binutils gzip zstd
+            useradd -m builder
+            chown -R builder /pkgbuild
+            su builder -c 'cd /pkgbuild && makepkg -f --nodeps --noconfirm'
+          "
+
+          mkdir -p dist-arch
+          cp "$workdir"/*.pkg.tar.zst dist-arch/
+
+      - name: Upload Arch package to release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "${{ github.ref_name }}" dist-arch/*.pkg.tar.zst --repo "${{ github.repository }}" --clobber
+
+  build-windows:
+    needs: build-linux
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build and release (exe)
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: "Overfiles ${{ github.ref_name }}"
+          releaseBody: "See assets below to download and install this version."
+          releaseDraft: false
+          prerelease: false
+          args: --bundles nsis
