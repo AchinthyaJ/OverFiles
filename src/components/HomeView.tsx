@@ -53,15 +53,15 @@ export function HomeView({
           <h2 className="mb-3 text-sm font-semibold tracking-tight text-neutral-800 dark:text-neutral-100">
             Quick Access
           </h2>
-          <div className="grid grid-cols-[repeat(auto-fill,minmax(155px,1fr))] gap-2.5">
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(128px,1fr))] gap-2.5">
             {quickCards.map((card) => (
               <button
                 key={card.path}
                 type="button"
                 onClick={(e) => onNavigate(card.path, { newTab: e.ctrlKey || e.metaKey })}
-                className="group flex cursor-pointer items-center gap-2.5 rounded-xl border border-black/6 bg-white/65 p-2.5 text-left transition hover:bg-white/90 hover:shadow-xs dark:border-white/8 dark:bg-white/6 dark:hover:bg-white/11"
+                className="group flex cursor-pointer items-center gap-2.5 rounded-[18px] border border-black/6 bg-white/65 p-2.5 text-left transition hover:bg-white/90 hover:shadow-xs dark:border-white/8 dark:bg-white/6 dark:hover:bg-white/11"
               >
-                <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-black/5 text-yellow-500 dark:bg-white/8 dark:text-yellow-400 transition group-hover:scale-105">
+                <span className="flex size-9 shrink-0 items-center justify-center rounded-[12px] bg-black/5 text-yellow-500 dark:bg-white/8 dark:text-yellow-400 transition group-hover:scale-105">
                   <HugeiconsIcon icon={card.icon} className="size-5" />
                 </span>
                 <div className="min-w-0 truncate text-sm font-semibold text-neutral-900 dark:text-white">

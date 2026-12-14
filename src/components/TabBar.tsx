@@ -89,7 +89,7 @@ export const TabBar = memo(function TabBar({
           src="/icon.png"
           alt=""
           draggable={false}
-          className="size-6 shrink-0 object-contain"
+          className="size-8 shrink-0 object-contain"
         />
         <span className="bg-gradient-to-r from-sky-500 to-indigo-600 bg-clip-text text-[15px] font-bold tracking-tight text-transparent dark:from-sky-400 dark:to-indigo-400">
           Overfiles

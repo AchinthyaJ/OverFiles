@@ -1,6 +1,6 @@
 [package]
 name = "overfiles"
-version = "0.1.0"
+version = "0.1.1"
 description = "Modern Linux file manager built with Rust, Tauri 2, and Liquid Glass"
 authors = ["Overfiles"]
 license = "MIT"
