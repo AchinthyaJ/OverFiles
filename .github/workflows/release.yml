@@ -75,6 +75,7 @@ jobs:
             useradd -m builder
             chown -R builder /pkgbuild
             su builder -c 'cd /pkgbuild && makepkg -f --nodeps --noconfirm'
+            chmod -R a+rwX /pkgbuild
           "
 
           mkdir -p dist-arch
