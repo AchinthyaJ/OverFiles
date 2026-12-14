@@ -1,4 +1,5 @@
-use std::collections::{HashMap, HashSet};
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -106,7 +107,11 @@ pub fn read_recent_files(limit: usize) -> Vec<FileEntry> {
     };
 
     let mut reader = Reader::from_str(&content);
-    let mut items: Vec<(String, i64)> = Vec::new();
+    // Only the newest `limit` entries are ever shown, and recently-used.xbel
+    // can accumulate thousands of bookmarks from every app on the desktop, so
+    // keep a size-bounded min-heap (O(n log limit)) instead of sorting all of
+    // them (O(n log n)) just to throw away everything past the first `limit`.
+    let mut heap: BinaryHeap<Reverse<(i64, String)>> = BinaryHeap::with_capacity(limit + 1);
     let mut seen = HashSet::new();
 
     loop {
@@ -136,8 +141,11 @@ pub fn read_recent_files(limit: usize) -> Vec<FileEntry> {
                     if let Some(uri) = href {
                         if let Some(raw_path) = uri.strip_prefix("file://") {
                             let decoded = percent_decode(raw_path);
-                            if seen.insert(decoded.clone()) {
-                                items.push((decoded, modified_ts));
+                            if limit > 0 && seen.insert(decoded.clone()) {
+                                heap.push(Reverse((modified_ts, decoded)));
+                                if heap.len() > limit {
+                                    heap.pop();
+                                }
                             }
                         }
                     }
@@ -148,12 +156,11 @@ pub fn read_recent_files(limit: usize) -> Vec<FileEntry> {
         }
     }
 
-    items.sort_by(|a, b| b.1.cmp(&a.1));
-    let mut entries = Vec::with_capacity(items.len().min(limit));
-    for (path_str, _) in items {
-        if entries.len() >= limit {
-            break;
-        }
+    let mut top: Vec<(i64, String)> = heap.into_iter().map(|Reverse(pair)| pair).collect();
+    top.sort_by(|a, b| b.0.cmp(&a.0));
+
+    let mut entries = Vec::with_capacity(top.len());
+    for (_, path_str) in top {
         let p = Path::new(&path_str);
         if let Ok(meta) = fs::symlink_metadata(p) {
             entries.push(build_file_entry(p, &meta, false));

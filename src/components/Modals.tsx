@@ -694,3 +694,26 @@ export function SystemDialog({
     </GlassDialog>
   );
 }
+
+export function ConfirmDialog({ title, description, actionLabel, onConfirm, onClose }: {
+  title: string;
+  description: string;
+  actionLabel: string;
+  onConfirm: () => void;
+  onClose: () => void;
+}) {
+  return (
+    <GlassDialog alert open onOpenChange={(open) => !open && onClose()}>
+      <GlassDialogContent>
+        <GlassDialogTitle>{title}</GlassDialogTitle>
+        <GlassDialogDescription>{description}</GlassDialogDescription>
+        <GlassDialogFooter>
+          <GlassDialogClose onClick={onClose}>Cancel</GlassDialogClose>
+          <GlassDialogClose variant="solid" onClick={() => { onConfirm(); onClose(); }}>
+            {actionLabel}
+          </GlassDialogClose>
+        </GlassDialogFooter>
+      </GlassDialogContent>
+    </GlassDialog>
+  );
+}

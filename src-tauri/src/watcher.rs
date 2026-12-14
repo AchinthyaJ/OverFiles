@@ -3,7 +3,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use notify::{Config, Event, RecommendedWatcher, RecursiveMode, Watcher};
+use notify::event::{AccessKind, AccessMode};
+use notify::{Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use tauri::{AppHandle, Emitter};
 use tokio::sync::mpsc;
 
@@ -96,6 +97,15 @@ impl WatchService {
         let mut watcher = RecommendedWatcher::new(
             move |res: Result<Event, notify::Error>| {
                 if let Ok(ev) = res {
+                    // Reads by the directory listing and thumbnailer are not changes.
+                    if matches!(
+                        ev.kind,
+                        EventKind::Access(
+                            AccessKind::Read | AccessKind::Open(_) | AccessKind::Close(AccessMode::Read)
+                        )
+                    ) {
+                        return;
+                    }
                     for p in ev.paths {
                         let _ = tx.send(p.to_string_lossy().into_owned());
                     }

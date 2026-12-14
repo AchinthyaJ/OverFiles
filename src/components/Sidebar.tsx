@@ -25,6 +25,7 @@ import {
   type MountInfo,
   type XdgDirs,
 } from "@/types/explorer";
+import type { Density } from "@/types/settings";
 
 interface SidebarProps {
   width: number;
@@ -36,7 +37,14 @@ interface SidebarProps {
   onNavigate: (path: string) => void;
   onUnpin: (path: string) => void;
   onDropOnPath: (targetPath: string, sourcePaths: string[], copy: boolean) => void;
+  density?: Density;
 }
+
+const DENSITY_PADDING: Record<Density, string> = {
+  compact: "py-1",
+  comfortable: "py-1.5",
+  spacious: "py-2",
+};
 
 export const Sidebar = memo(function Sidebar({
   width,
@@ -48,6 +56,7 @@ export const Sidebar = memo(function Sidebar({
   onNavigate,
   onUnpin,
   onDropOnPath,
+  density = "comfortable",
 }: SidebarProps) {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [dragOverPath, setDragOverPath] = useState<string | null>(null);
@@ -74,14 +83,22 @@ export const Sidebar = memo(function Sidebar({
   const navItemClass = (path: string) => {
     const active = currentPath === path;
     const dropTarget = dragOverPath === path;
-    return `group flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-[13px] transition outline-none focus-visible:ring-2 focus-visible:ring-neutral-500 dark:focus-visible:ring-neutral-400 ${
+    return `group flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-2.5 ${DENSITY_PADDING[density]} text-left text-[13px] transition outline-none focus-visible:ring-2 focus-visible:ring-neutral-500 dark:focus-visible:ring-neutral-400 ${
       dropTarget
         ? "bg-black/12 text-neutral-950 ring-1 ring-black/40 dark:bg-white/20 dark:ring-white/50 dark:text-white"
         : active
-          ? "bg-black/10 font-semibold text-neutral-950 dark:bg-white/15 dark:text-white"
+          ? "font-semibold"
           : "font-medium text-neutral-700 hover:bg-black/5 dark:text-neutral-200 dark:hover:bg-white/7"
     }`;
   };
+
+  const navItemStyle = (path: string): { backgroundColor: string; color: string } | undefined =>
+    currentPath === path && dragOverPath !== path
+      ? {
+          backgroundColor: "color-mix(in srgb, var(--rf-accent) 16%, transparent)",
+          color: "var(--rf-accent)",
+        }
+      : undefined;
 
   const makeDropHandlers = (targetPath: string) => ({
     onDragOver: (e: React.DragEvent) => {
@@ -148,6 +165,7 @@ export const Sidebar = memo(function Sidebar({
             type="button"
             onClick={() => onNavigate(VIRTUAL_HOME)}
             className={navItemClass(VIRTUAL_HOME)}
+            style={navItemStyle(VIRTUAL_HOME)}
           >
             <HugeiconsIcon icon={Home01Icon} className="size-4 shrink-0 text-yellow-500 dark:text-yellow-400" />
             <span className="truncate">Home</span>
@@ -156,6 +174,7 @@ export const Sidebar = memo(function Sidebar({
             type="button"
             onClick={() => onNavigate(VIRTUAL_RECENT)}
             className={navItemClass(VIRTUAL_RECENT)}
+            style={navItemStyle(VIRTUAL_RECENT)}
           >
             <HugeiconsIcon icon={Time02Icon} className="size-4 shrink-0 text-amber-500" />
             <span className="truncate">Recent</span>
@@ -175,6 +194,7 @@ export const Sidebar = memo(function Sidebar({
                       onClick={() => onNavigate(p)}
                       {...makeDropHandlers(p)}
                       className={`${navItemClass(p)} pr-7`}
+                      style={navItemStyle(p)}
                     >
                       <HugeiconsIcon icon={PinIcon} className="size-4 shrink-0 text-neutral-500 dark:text-neutral-400" />
                       <span className="truncate">{getDisplayNameForPath(p)}</span>
@@ -205,6 +225,7 @@ export const Sidebar = memo(function Sidebar({
                 onClick={() => onNavigate(item.path)}
                 {...makeDropHandlers(item.path)}
                 className={navItemClass(item.path)}
+                style={navItemStyle(item.path)}
               >
                 <HugeiconsIcon icon={item.icon} className="size-4 shrink-0 text-yellow-500 dark:text-yellow-400" />
                 <span className="truncate">{item.label}</span>
@@ -229,6 +250,7 @@ export const Sidebar = memo(function Sidebar({
                   onClick={() => onNavigate(mount.mountPoint)}
                   {...makeDropHandlers(mount.mountPoint)}
                   className={`${navItemClass(mount.mountPoint)} flex-col items-stretch gap-1 py-2`}
+                  style={navItemStyle(mount.mountPoint)}
                 >
                   <div className="flex items-center gap-2">
                     <HugeiconsIcon
@@ -277,6 +299,7 @@ export const Sidebar = memo(function Sidebar({
                     onClick={() => onNavigate(m.mountPoint)}
                     {...makeDropHandlers(m.mountPoint)}
                     className={navItemClass(m.mountPoint)}
+                    style={navItemStyle(m.mountPoint)}
                   >
                     <HugeiconsIcon icon={Globe02Icon} className="size-4 shrink-0 text-teal-500" />
                     <span className="truncate">{m.name}</span>
@@ -294,6 +317,7 @@ export const Sidebar = memo(function Sidebar({
             onClick={() => onNavigate(VIRTUAL_TRASH)}
             {...makeDropHandlers(VIRTUAL_TRASH)}
             className={navItemClass(VIRTUAL_TRASH)}
+            style={navItemStyle(VIRTUAL_TRASH)}
           >
             <HugeiconsIcon icon={Delete02Icon} className="size-4 shrink-0 text-rose-500" />
             <span className="truncate">Trash</span>

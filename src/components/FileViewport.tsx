@@ -15,7 +15,7 @@ import { RefreshIcon } from "@/lib/icons";
 import { RotateLeft01Icon } from "@/lib/icons";
 import { Scissor01Icon } from "@/lib/icons";
 import { Shield01Icon } from "@/lib/icons";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { FileIcon, getFriendlyTypeLabel } from "@/components/FileIcon";
 import { GlassCard } from "@/components/static-ui/glass-card";
 import { api, formatBytes, formatDate, isArchiveEntry } from "@/lib/ipc";
@@ -27,10 +27,12 @@ import {
   type SortField,
   type ViewMode,
 } from "@/types/explorer";
+import type { Density } from "@/types/settings";
 
 interface FileViewportProps {
   currentPath: string;
   entries: FileEntry[];
+  indexMap: ReadonlyMap<string, number>;
   selectedPaths: Set<string>;
   cutPaths: Set<string>;
   viewMode: ViewMode;
@@ -64,6 +66,9 @@ interface FileViewportProps {
   onRefresh: () => void;
   onToggleHidden: () => void;
   onDropOnFolder: (targetFolder: string, sources: string[], copy: boolean) => void;
+  openOnSingleClick?: boolean;
+  preferThumbnails?: boolean;
+  density?: Density;
 }
 
 interface LayoutMetrics {
@@ -75,41 +80,47 @@ interface LayoutMetrics {
   gap: number;
 }
 
-function getLayoutMetrics(viewMode: ViewMode, width: number): LayoutMetrics {
+function getLayoutMetrics(
+  viewMode: ViewMode,
+  width: number,
+  density: Density = "comfortable",
+): LayoutMetrics {
   const paddingX = 16;
   const paddingY = 12;
   const innerW = Math.max(240, width - paddingX * 2);
+  const scale = density === "compact" ? 0.82 : density === "spacious" ? 1.22 : 1;
+  const rh = (px: number) => Math.round(px * scale);
 
   if (viewMode === "large") {
     const gap = 12;
     const minCell = 132;
     const cols = Math.max(1, Math.floor((innerW + gap) / (minCell + gap)));
     const cellWidth = (innerW - gap * (cols - 1)) / cols;
-    return { cols, rowHeight: 148, cellWidth, paddingX, paddingY, gap };
+    return { cols, rowHeight: rh(148), cellWidth, paddingX, paddingY, gap };
   }
   if (viewMode === "medium") {
     const gap = 10;
     const minCell = 104;
     const cols = Math.max(1, Math.floor((innerW + gap) / (minCell + gap)));
     const cellWidth = (innerW - gap * (cols - 1)) / cols;
-    return { cols, rowHeight: 118, cellWidth, paddingX, paddingY, gap };
+    return { cols, rowHeight: rh(118), cellWidth, paddingX, paddingY, gap };
   }
   if (viewMode === "small") {
     const gap = 8;
     const minCell = 210;
     const cols = Math.max(1, Math.floor((innerW + gap) / (minCell + gap)));
     const cellWidth = (innerW - gap * (cols - 1)) / cols;
-    return { cols, rowHeight: 44, cellWidth, paddingX, paddingY, gap };
+    return { cols, rowHeight: rh(44), cellWidth, paddingX, paddingY, gap };
   }
   if (viewMode === "list") {
     const gap = 8;
     const minCell = 260;
     const cols = Math.max(1, Math.floor((innerW + gap) / (minCell + gap)));
     const cellWidth = (innerW - gap * (cols - 1)) / cols;
-    return { cols, rowHeight: 36, cellWidth, paddingX, paddingY, gap };
+    return { cols, rowHeight: rh(36), cellWidth, paddingX, paddingY, gap };
   }
   // details
-  return { cols: 1, rowHeight: 36, cellWidth: innerW, paddingX: 8, paddingY: 4, gap: 0 };
+  return { cols: 1, rowHeight: rh(36), cellWidth: innerW, paddingX: 8, paddingY: 4, gap: 0 };
 }
 
 interface FileRowProps {
@@ -136,6 +147,7 @@ interface FileRowProps {
   onDragOverFolder: (entry: FileEntry) => void;
   onDragLeaveFolder: (entry: FileEntry) => void;
   onDropFolder: (e: React.DragEvent, entry: FileEntry) => void;
+  preferThumbnails: boolean;
 }
 
 const FileRow = memo(function FileRow({
@@ -162,6 +174,7 @@ const FileRow = memo(function FileRow({
   onDragOverFolder,
   onDragLeaveFolder,
   onDropFolder,
+  preferThumbnails,
 }: FileRowProps) {
   return (
     <div
@@ -186,16 +199,30 @@ const FileRow = memo(function FileRow({
       onContextMenu={(e) => onContextMenu(e, entry)}
       style={{
         position: "absolute",
-        top,
-        left,
+        top: 0,
+        left: 0,
         width,
         height,
+        // Positioned via a GPU-composited transform rather than top/left:
+        // WebKitGTK repaints the whole stacking context on layout changes,
+        // so scrolling (which mounts/unmounts rows at the overscan edges)
+        // visibly redrew every still-on-screen row. A transform change is
+        // compositor-only, so unaffected rows no longer repaint.
+        transform: `translate3d(${left}px, ${top}px, 0)`,
+        willChange: "transform",
+        contain: "layout style paint",
+        ...(isSelected && !isDropTarget
+          ? {
+              backgroundColor: "color-mix(in srgb, var(--rf-accent) 14%, transparent)",
+              boxShadow: "inset 0 0 0 1px color-mix(in srgb, var(--rf-accent) 40%, transparent)",
+            }
+          : undefined),
       }}
       className={`group flex cursor-pointer rounded-xl ${
         isDropTarget
           ? "bg-black/12 ring-2 ring-black/40 dark:bg-white/20 dark:ring-white/50"
           : isSelected
-            ? "bg-black/8 ring-1 ring-black/25 dark:bg-white/15 dark:ring-white/35"
+            ? ""
             : "hover:bg-black/5 dark:hover:bg-white/7"
       } ${isCut ? "opacity-50" : ""} ${
         viewMode === "large" || viewMode === "medium"
@@ -211,7 +238,7 @@ const FileRow = memo(function FileRow({
             <FileIcon
               entry={entry}
               size={viewMode === "large" ? "xl" : "lg"}
-              preferThumbnail
+              preferThumbnail={preferThumbnails}
             />
           </div>
           {isRenaming ? (
@@ -238,7 +265,7 @@ const FileRow = memo(function FileRow({
       ) : viewMode === "details" ? (
         <>
           <div className="flex min-w-0 flex-1 items-center gap-2.5 pr-3">
-            <FileIcon entry={entry} size="sm" preferThumbnail />
+            <FileIcon entry={entry} size="sm" preferThumbnail={preferThumbnails} />
             {isRenaming ? (
               <input
                 ref={renameInputRef}
@@ -275,7 +302,7 @@ const FileRow = memo(function FileRow({
           <FileIcon
             entry={entry}
             size={viewMode === "small" ? "md" : "sm"}
-            preferThumbnail
+            preferThumbnail={preferThumbnails}
           />
           {isRenaming ? (
             <input
@@ -306,6 +333,7 @@ const FileRow = memo(function FileRow({
 export const FileViewport = memo(function FileViewport({
   currentPath,
   entries,
+  indexMap,
   selectedPaths,
   cutPaths,
   viewMode,
@@ -339,6 +367,9 @@ export const FileViewport = memo(function FileViewport({
   onRefresh,
   onToggleHidden,
   onDropOnFolder,
+  openOnSingleClick = false,
+  preferThumbnails = true,
+  density = "comfortable",
 }: FileViewportProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [viewportSize, setViewportSize] = useState({ width: 900, height: 600 });
@@ -377,9 +408,10 @@ export const FileViewport = memo(function FileViewport({
     const el = containerRef.current;
     if (!el) return;
     const update = () => {
-      setViewportSize({ width: el.clientWidth, height: el.clientHeight });
+      const width = el.clientWidth;
+      const height = el.clientHeight;
+      setViewportSize(prev => prev.width === width && prev.height === height ? prev : { width, height });
     };
-    update();
     const ro = new ResizeObserver(update);
     ro.observe(el);
     return () => ro.disconnect();
@@ -401,7 +433,8 @@ export const FileViewport = memo(function FileViewport({
   // Focus inline rename input & select filename stem
   useEffect(() => {
     if (!renamingPath) return;
-    const entry = entries.find((e) => e.path === renamingPath);
+    const index = indexMap.get(renamingPath);
+    const entry = index === undefined ? undefined : entries[index];
     if (!entry) return;
     setRenameDraft(entry.name);
     requestAnimationFrame(() => {
@@ -411,7 +444,7 @@ export const FileViewport = memo(function FileViewport({
       const dot = entry.kind !== "directory" ? entry.name.lastIndexOf(".") : -1;
       inp.setSelectionRange(0, dot > 0 ? dot : entry.name.length);
     });
-  }, [renamingPath, entries]);
+  }, [renamingPath, entries, indexMap]);
 
   // Close context menu on outside click or Escape
   useEffect(() => {
@@ -431,7 +464,7 @@ export const FileViewport = memo(function FileViewport({
   // Fetch MIME app associations when context menu opens for a file
   useEffect(() => {
     if (!ctxMenu?.target || ctxMenu.target.kind === "directory") {
-      setOpenWithApps([]);
+      setOpenWithApps(previous => previous.length ? [] : previous);
       return;
     }
     let cancelled = false;
@@ -449,15 +482,9 @@ export const FileViewport = memo(function FileViewport({
   }, [ctxMenu?.target]);
 
   const metrics = useMemo(
-    () => getLayoutMetrics(viewMode, viewportSize.width),
-    [viewMode, viewportSize.width],
+    () => getLayoutMetrics(viewMode, viewportSize.width, density),
+    [viewMode, viewportSize.width, density],
   );
-
-  const indexMap = useMemo(() => {
-    const m = new Map<string, number>();
-    entries.forEach((e, i) => m.set(e.path, i));
-    return m;
-  }, [entries]);
 
   const totalRows = Math.ceil(entries.length / metrics.cols);
   const rowStep = metrics.rowHeight + metrics.gap;
@@ -481,11 +508,18 @@ export const FileViewport = memo(function FileViewport({
     }
   }
 
+  // Stable row handlers read committed selection so only changed rows repaint.
+  const selection = useRef({ selectedPaths, anchorPath });
+  useLayoutEffect(() => {
+    selection.current = { selectedPaths, anchorPath };
+  }, [selectedPaths, anchorPath]);
+
   const handleItemClick = useCallback(
     (entry: FileEntry, e: React.MouseEvent) => {
       e.stopPropagation();
       if (renamingPath === entry.path) return;
 
+      const { selectedPaths, anchorPath } = selection.current;
       if (e.shiftKey && anchorPath && indexMap.has(anchorPath)) {
         const a = indexMap.get(anchorPath)!;
         const b = indexMap.get(entry.path)!;
@@ -507,8 +541,9 @@ export const FileViewport = memo(function FileViewport({
 
       setAnchorPath(entry.path);
       onSelectionChange(new Set([entry.path]), entry.path);
+      if (openOnSingleClick) onOpenEntry(entry);
     },
-    [renamingPath, anchorPath, indexMap, selectedPaths, entries, onSelectionChange],
+    [renamingPath, indexMap, entries, onSelectionChange, openOnSingleClick, onOpenEntry],
   );
 
   // Keyboard grid navigation: arrow keys move the focused item (Down/Up by a
@@ -547,11 +582,9 @@ export const FileViewport = memo(function FileViewport({
       e.preventDefault();
 
       const anchorIdx = anchorPath && indexMap.has(anchorPath) ? indexMap.get(anchorPath)! : null;
+      const firstSelected = selectedPaths.size > 0 ? selectedPaths.values().next().value : undefined;
       const fromIdx =
-        anchorIdx ??
-        (selectedPaths.size > 0 && indexMap.has([...selectedPaths][0])
-          ? indexMap.get([...selectedPaths][0])!
-          : 0);
+        anchorIdx ?? (firstSelected && indexMap.has(firstSelected) ? indexMap.get(firstSelected)! : 0);
       const nextIdx = Math.max(0, Math.min(entries.length - 1, fromIdx + delta));
       const nextEntry = entries[nextIdx];
       if (!nextEntry) return;
@@ -665,7 +698,7 @@ export const FileViewport = memo(function FileViewport({
     (e: React.MouseEvent, target: FileEntry | null) => {
       e.preventDefault();
       e.stopPropagation();
-      if (target && !selectedPaths.has(target.path)) {
+      if (target && !selection.current.selectedPaths.has(target.path)) {
         setAnchorPath(target.path);
         onSelectionChange(new Set([target.path]), target.path);
       }
@@ -675,19 +708,20 @@ export const FileViewport = memo(function FileViewport({
       const y = Math.min(e.clientY, window.innerHeight - maxH);
       setCtxMenu({ x: Math.max(8, x), y: Math.max(8, y), target });
     },
-    [selectedPaths, onSelectionChange],
+    [onSelectionChange],
   );
 
   // Drag & drop helpers
   const handleItemDragStart = useCallback(
     (e: React.DragEvent, entry: FileEntry) => {
+      const { selectedPaths } = selection.current;
       const dragPaths = selectedPaths.has(entry.path)
         ? Array.from(selectedPaths)
         : [entry.path];
       e.dataTransfer.setData("application/x-overfiles-paths", JSON.stringify(dragPaths));
       e.dataTransfer.effectAllowed = "copyMove";
     },
-    [selectedPaths],
+    [],
   );
 
   const handleFolderDrop = useCallback(
@@ -830,7 +864,7 @@ export const FileViewport = memo(function FileViewport({
       ) : (
         <div
           className="relative w-full"
-          style={{ height: totalContentHeight }}
+          style={{ height: totalContentHeight, contain: "layout style" }}
         >
           {visibleIndices.map((idx) => {
             const entry = entries[idx];
@@ -867,6 +901,7 @@ export const FileViewport = memo(function FileViewport({
                 onDoubleClick={handleRowDoubleClick}
                 onContextMenu={openContextMenu}
                 onDragStart={handleItemDragStart}
+                preferThumbnails={preferThumbnails}
                 onDragOverFolder={handleRowDragOverFolder}
                 onDragLeaveFolder={handleRowDragLeaveFolder}
                 onDropFolder={handleRowDropFolder}
@@ -884,8 +919,10 @@ export const FileViewport = memo(function FileViewport({
                 top: Math.min(marquee.y1, marquee.y2),
                 width: Math.abs(marquee.x2 - marquee.x1),
                 height: Math.abs(marquee.y2 - marquee.y1),
+                borderColor: "color-mix(in srgb, var(--rf-accent) 55%, transparent)",
+                backgroundColor: "color-mix(in srgb, var(--rf-accent) 12%, transparent)",
               }}
-              className="pointer-events-none z-20 rounded-md border border-black/40 bg-black/10 dark:border-white/50 dark:bg-white/15"
+              className="pointer-events-none z-20 rounded-md border"
             />
           )}
         </div>

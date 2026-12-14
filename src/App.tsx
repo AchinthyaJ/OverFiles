@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Cancel01Icon } from "@/lib/icons";
@@ -7,28 +7,24 @@ import { CommandBar } from "@/components/CommandBar";
 import { DetailsPane } from "@/components/DetailsPane";
 import { FileViewport } from "@/components/FileViewport";
 import { HomeView } from "@/components/HomeView";
-import {
-  ConflictDialog,
-  CreateEntryDialog,
-  PropertiesDialog,
-  SystemDialog,
-} from "@/components/Modals";
 import { NavigationBar } from "@/components/NavigationBar";
-import { PdfViewer } from "@/components/PdfViewer";
-import { PictureViewer } from "@/components/PictureViewer";
 import { Sidebar } from "@/components/Sidebar";
 import { TabBar } from "@/components/TabBar";
-import { TextEditor } from "@/components/TextEditor";
-import { VideoViewer } from "@/components/VideoViewer";
-import { ZipViewer } from "@/components/ZipViewer";
-import {
-  GlassDialog,
-  GlassDialogClose,
-  GlassDialogContent,
-  GlassDialogDescription,
-  GlassDialogFooter,
-  GlassDialogTitle,
-} from "@/components/static-ui/glass-dialog";
+
+// Not needed for the first frame (Home view) and sizable, so they're split
+// into separate chunks the webview only fetches/parses once actually opened.
+const ConflictDialog = lazy(() => import("@/components/Modals").then((m) => ({ default: m.ConflictDialog })));
+const CreateEntryDialog = lazy(() => import("@/components/Modals").then((m) => ({ default: m.CreateEntryDialog })));
+const PropertiesDialog = lazy(() => import("@/components/Modals").then((m) => ({ default: m.PropertiesDialog })));
+const SystemDialog = lazy(() => import("@/components/Modals").then((m) => ({ default: m.SystemDialog })));
+const PdfViewer = lazy(() => import("@/components/PdfViewer").then((m) => ({ default: m.PdfViewer })));
+const PictureViewer = lazy(() => import("@/components/PictureViewer").then((m) => ({ default: m.PictureViewer })));
+const SettingsView = lazy(() => import("@/components/SettingsView").then((m) => ({ default: m.SettingsView })));
+const TextEditor = lazy(() => import("@/components/TextEditor").then((m) => ({ default: m.TextEditor })));
+const VideoViewer = lazy(() => import("@/components/VideoViewer").then((m) => ({ default: m.VideoViewer })));
+const ZipViewer = lazy(() => import("@/components/ZipViewer").then((m) => ({ default: m.ZipViewer })));
+const ConfirmDialog = lazy(() => import("@/components/Modals").then((m) => ({ default: m.ConfirmDialog })));
+import type { Startup } from "@/lib/startup";
 import { GlassToaster, toast } from "@/components/static-ui/glass-toast";
 import {
   api,
@@ -40,6 +36,8 @@ import {
   isVideoEntry,
   isVirtualPath,
 } from "@/lib/ipc";
+import { useSettings } from "@/lib/useSettings";
+import type { FileAssociationCategory } from "@/types/settings";
 import {
   VIRTUAL_HOME,
   VIRTUAL_RECENT,
@@ -48,10 +46,9 @@ import {
   type ConflictAction,
   type ConflictInfo,
   type FileEntry,
+  type MountInfo,
   type FileOpKind,
   type FsWatchBatch,
-  type MediaServerInfo,
-  type MountInfo,
   type OpProgressEvent,
   type SortDir,
   type SortField,
@@ -60,7 +57,6 @@ import {
   type UndoRecord,
   type ViewMode,
   type ViewerKind,
-  type XdgDirs,
 } from "@/types/explorer";
 
 const collator = new Intl.Collator(undefined, {
@@ -68,59 +64,76 @@ const collator = new Intl.Collator(undefined, {
   sensitivity: "base",
 });
 
-function sortEntries(
-  items: FileEntry[],
-  field: SortField,
-  dir: SortDir,
-): FileEntry[] {
-  const mult = dir === "asc" ? 1 : -1;
+/**
+ * Sorts ascending only, directories first. Kept separate from direction so
+ * flipping asc/desc (a very common click) never re-runs an O(n log n) sort:
+ * callers just reverse each group in O(n), see `applySortDirection` below.
+ */
+function sortEntriesAscending(items: FileEntry[], field: SortField): [FileEntry[], FileEntry[]] {
   const useFastAscii = items.length > 2500;
-  return [...items].sort((a, b) => {
-    const aDir = a.kind === "directory" ? 0 : 1;
-    const bDir = b.kind === "directory" ? 0 : 1;
-    if (aDir !== bDir) return aDir - bDir;
+  const nameCmp = (a: FileEntry, b: FileEntry) =>
+    useFastAscii ? (a.name < b.name ? -1 : a.name > b.name ? 1 : 0) : collator.compare(a.name, b.name);
 
-    let cmp = 0;
+  const dirs: FileEntry[] = [];
+  const files: FileEntry[] = [];
+  for (const entry of items) (entry.kind === "directory" ? dirs : files).push(entry);
+
+  const cmp = (a: FileEntry, b: FileEntry) => {
+    let c = 0;
     switch (field) {
       case "name":
-        cmp = useFastAscii
-          ? (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
-          : collator.compare(a.name, b.name);
+        c = nameCmp(a, b);
         break;
       case "modified":
-        cmp = (a.modifiedMs ?? 0) - (b.modifiedMs ?? 0);
+        c = (a.modifiedMs ?? 0) - (b.modifiedMs ?? 0);
         break;
       case "size":
-        cmp = a.size - b.size;
+        c = a.size - b.size;
         break;
       case "type":
-        cmp = collator.compare(a.extension ?? a.mimeType, b.extension ?? b.mimeType);
+        c = collator.compare(a.extension ?? a.mimeType, b.extension ?? b.mimeType);
         break;
     }
-    if (cmp === 0) cmp = useFastAscii ? (a.name < b.name ? -1 : a.name > b.name ? 1 : 0) : collator.compare(a.name, b.name);
-    return cmp * mult;
-  });
+    return c !== 0 ? c : nameCmp(a, b);
+  };
+
+  dirs.sort(cmp);
+  files.sort(cmp);
+  return [dirs, files];
+}
+
+function applySortDirection(groups: [FileEntry[], FileEntry[]], dir: SortDir): FileEntry[] {
+  const [dirs, files] = groups;
+  if (dir === "asc") return dirs.concat(files);
+  const result = new Array<FileEntry>(dirs.length + files.length);
+  let next = 0;
+  for (let i = dirs.length - 1; i >= 0; i--) result[next++] = dirs[i];
+  for (let i = files.length - 1; i >= 0; i--) result[next++] = files[i];
+  return result;
 }
 
 function makeTabId(): string {
   return `tab-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 }
 
-export default function App() {
-
+export default function App({ startup }: { startup: Startup }) {
+  const { settings, update: updateSettings, reset: resetSettingsStore } = useSettings(startup.settings);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const explorer = startup.settings?.fileExplorer;
   const [theme, setTheme] = useState<ThemeMode>(
-    () => (localStorage.getItem("rf.theme") as ThemeMode) || "system",
+    () => startup.settings?.appearance.theme ?? ((localStorage.getItem("rf.theme") as ThemeMode) || "system"),
   );
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
+    if (startup.settings) return startup.settings.appearance.sidebarWidth;
     const saved = Number(localStorage.getItem("rf.sidebarWidth"));
     return Number.isFinite(saved) && saved >= 180 && saved <= 380 ? saved : 236;
   });
   const [viewMode, setViewMode] = useState<ViewMode>(
-    () => (localStorage.getItem("rf.viewMode") as ViewMode) || "details",
+    () => explorer?.defaultView ?? ((localStorage.getItem("rf.viewMode") as ViewMode) || "details"),
   );
-  const [sortField, setSortField] = useState<SortField>("name");
-  const [sortDir, setSortDir] = useState<SortDir>("asc");
-  const [showHidden, setShowHidden] = useState(false);
+  const [sortField, setSortField] = useState<SortField>(explorer?.defaultSortField ?? "name");
+  const [sortDir, setSortDir] = useState<SortDir>(explorer?.defaultSortDirection ?? "asc");
+  const [showHidden, setShowHidden] = useState(explorer?.showHidden ?? false);
   const [showDetailsPane, setShowDetailsPane] = useState(false);
   const [pinnedPaths, setPinnedPaths] = useState<string[]>(() => {
     try {
@@ -131,8 +144,7 @@ export default function App() {
     }
   });
 
-  useEffect(() => {
-    localStorage.setItem("rf.theme", theme);
+  useLayoutEffect(() => {
     const root = document.documentElement;
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
     const apply = () => {
@@ -147,15 +159,40 @@ export default function App() {
   }, [theme]);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => {
-      localStorage.setItem("rf.sidebarWidth", String(sidebarWidth));
-    }, 150);
-    return () => window.clearTimeout(timer);
-  }, [sidebarWidth]);
+    updateSettings("appearance", { theme });
+  }, [theme, updateSettings]);
 
   useEffect(() => {
-    localStorage.setItem("rf.viewMode", viewMode);
-  }, [viewMode]);
+    const timer = window.setTimeout(() => {
+      updateSettings("appearance", { sidebarWidth });
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [sidebarWidth, updateSettings]);
+
+  useEffect(() => {
+    updateSettings("fileExplorer", { defaultView: viewMode });
+  }, [viewMode, updateSettings]);
+
+  useEffect(() => {
+    updateSettings("fileExplorer", {
+      defaultSortField: sortField,
+      defaultSortDirection: sortDir,
+    });
+  }, [sortField, sortDir, updateSettings]);
+
+  useEffect(() => {
+    updateSettings("fileExplorer", { showHidden });
+  }, [showHidden, updateSettings]);
+
+  // Appearance that applies as CSS, independent of React state elsewhere.
+  useLayoutEffect(() => {
+    if (!settings) return;
+    const root = document.documentElement;
+    root.style.setProperty("--rf-accent", settings.appearance.accentColor);
+    root.style.fontSize = `${16 * settings.appearance.uiScale}px`;
+    root.dataset.density = settings.appearance.density;
+    document.body.style.fontFamily = settings.appearance.customFont || "";
+  }, [settings?.appearance]);
 
   useEffect(() => {
     localStorage.setItem("rf.pinned", JSON.stringify(pinnedPaths));
@@ -164,9 +201,9 @@ export default function App() {
   const [tabs, setTabs] = useState<TabState[]>(() => [
     {
       id: "tab-main",
-      path: VIRTUAL_HOME,
-      history: [VIRTUAL_HOME],
-      historyIndex: 0,
+      path: startup.path,
+      history: startup.history,
+      historyIndex: startup.history.length - 1,
       scrollTop: 0,
     },
   ]);
@@ -176,18 +213,18 @@ export default function App() {
     [tabs, activeTabId],
   );
 
-  const [xdg, setXdg] = useState<XdgDirs | null>(null);
+  const { xdg } = startup;
   const [mounts, setMounts] = useState<MountInfo[]>([]);
-  const [mediaServer, setMediaServer] = useState<MediaServerInfo | null>(null);
   const [recentFiles, setRecentFiles] = useState<FileEntry[]>([]);
   const [undoRecords, setUndoRecords] = useState<UndoRecord[]>([]);
   const [clipboard, setClipboard] = useState<ClipboardState | null>(null);
 
   const [rawEntries, setRawEntries] = useState<FileEntry[]>([]);
   const [loadingDir, setLoadingDir] = useState(true);
-  const [startupDataReady, setStartupDataReady] = useState(false);
+  const [sidebarReady, setSidebarReady] = useState(false);
+  const [showShell, setShowShell] = useState(false);
   const startupReported = useRef(false);
-  const [selectedPaths, setSelectedPaths] = useState<Set<string>>(new Set());
+  const [selectedPaths, setSelectedPaths] = useState(() => new Set<string>());
   const [renamingPath, setRenamingPath] = useState<string | null>(null);
   const [editingPathSignal, setEditingPathSignal] = useState(0);
 
@@ -207,36 +244,33 @@ export default function App() {
   } | null>(null);
 
   const dirRequestRef = useRef(0);
-  const directoryCache = useRef(new Map<string, FileEntry[]>());
+  const [directoryCache] = useState(() => new Map<string, FileEntry[]>());
   const displayedDirectory = useRef('');
   const refreshTimerRef = useRef<number | null>(null);
 
+  const ascSortedGroups = useMemo(
+    () => sortEntriesAscending(rawEntries, sortField),
+    [rawEntries, sortField],
+  );
   const sortedEntries = useMemo(
-    () => sortEntries(rawEntries, sortField, sortDir),
-    [rawEntries, sortField, sortDir],
+    () => applySortDirection(ascSortedGroups, sortDir),
+    [ascSortedGroups, sortDir],
   );
 
-  const folderImages = useMemo(
-    () => sortedEntries.filter(isImageEntry),
-    [sortedEntries],
-  );
-  const folderVideos = useMemo(
-    () => sortedEntries.filter(isVideoEntry),
-    [sortedEntries],
-  );
-
-  const entriesByPath = useMemo(
-    () => new Map(sortedEntries.map((entry) => [entry.path, entry])),
-    [sortedEntries],
-  );
+  // The viewport and selection actions share the same index.
+  const indexByPath = useMemo(() => {
+    const index = new Map<string, number>();
+    sortedEntries.forEach((entry, i) => index.set(entry.path, i));
+    return index;
+  }, [sortedEntries]);
   const selectedEntries = useMemo(() => {
     const selected: FileEntry[] = [];
     for (const path of selectedPaths) {
-      const entry = entriesByPath.get(path);
-      if (entry) selected.push(entry);
+      const index = indexByPath.get(path);
+      if (index !== undefined) selected.push(sortedEntries[index]);
     }
     return selected;
-  }, [entriesByPath, selectedPaths]);
+  }, [indexByPath, sortedEntries, selectedPaths]);
 
   const cutPaths = useMemo(
     () =>
@@ -259,11 +293,11 @@ export default function App() {
       const changingDirectory = displayedDirectory.current !== cacheKey;
       displayedDirectory.current = cacheKey;
       if (changingDirectory) {
-        setSelectedPaths(new Set());
+        setSelectedPaths(previous => previous.size ? new Set() : previous);
         setRenamingPath(null);
       }
       if (path === VIRTUAL_HOME) {
-        setRawEntries([]);
+        setRawEntries(previous => previous.length ? [] : previous);
         setLoadingDir(true);
         api
           .listDirectory("home-recent", VIRTUAL_RECENT, Date.now(), false, (chunk) => {
@@ -279,8 +313,8 @@ export default function App() {
       }
 
       setLoadingDir(true);
-      const cached = directoryCache.current.get(cacheKey);
-      if (changingDirectory) setRawEntries(cached ?? []);
+      const cached = directoryCache.get(cacheKey);
+      if (changingDirectory) setRawEntries(previous => cached ?? (previous.length ? [] : previous));
 
       const buffer: FileEntry[] = [];
       let firstPainted = false;
@@ -293,24 +327,20 @@ export default function App() {
           }
           if ((!firstPainted && changingDirectory && !cached) || chunk.done) {
             firstPainted = true;
-            setRawEntries([...buffer]);
+            // Only the in-progress snapshot can still change.
+            setRawEntries(chunk.done ? buffer : buffer.slice());
           }
           if (chunk.done) {
-            const cache = directoryCache.current;
+            const cache = directoryCache;
             cache.delete(cacheKey);
             // Bound retained metadata; cached folders are always revalidated.
-            if (buffer.length <= 20000) cache.set(cacheKey, [...buffer]);
+            if (buffer.length <= 20000) cache.set(cacheKey, buffer);
             let retained = [...cache.values()].reduce((total, items) => total + items.length, 0);
             while (cache.size > 8 || retained > 40000) {
               const oldest = cache.keys().next().value!;
               retained -= cache.get(oldest)!.length;
               cache.delete(oldest);
             }
-            const existing = new Set(buffer.map(entry => entry.path));
-            setSelectedPaths(previous => {
-              const next = new Set([...previous].filter(selected => existing.has(selected)));
-              return next.size === previous.size ? previous : next;
-            });
             setLoadingDir(false);
           }
         })
@@ -322,52 +352,45 @@ export default function App() {
           }
         });
     },
-    [],
+    [directoryCache],
   );
 
   useEffect(() => {
-    let alive = true;
-    const dirsReady = api.getXdgDirs().then((dirs) => {
-      if (alive) setXdg(dirs);
-    }).catch(() => {});
-    const mountsReady = api.listMounts().then((mnts) => {
-      if (alive) setMounts(mnts);
-    }).catch(() => {});
-    const mediaReady = api.getMediaServerInfo().then((srv) => {
-      if (alive) setMediaServer(srv);
-    }).catch(() => {});
-    const pathReady = api.getInitialPath()
-      .then((initPath) => {
-        if (!alive) return;
-        if (initPath) {
-          setTabs([
-            {
-              id: "tab-main",
-              path: initPath,
-              history: [initPath],
-              historyIndex: 0,
-              scrollTop: 0,
-            },
-          ]);
-        }
-      })
-      .catch(() => {});
-    refreshUndo();
-    const clipboardReady = api
-      .clipboardGet()
-      .then((c) => {
-        if (alive && c) setClipboard(c);
-      })
-      .catch(() => {});
-    Promise.allSettled([dirsReady, mountsReady, mediaReady, pathReady, clipboardReady]).then(() => {
-      if (alive) setStartupDataReady(true);
+    if (loadingDir) return;
+    setSelectedPaths(previous => {
+      if (!previous.size) return previous;
+      const next = new Set<string>();
+      for (const path of previous) if (indexByPath.has(path)) next.add(path);
+      return next.size === previous.size ? previous : next;
     });
-    return () => {
-      alive = false;
-    };
-  }, [refreshUndo]);
+  }, [indexByPath, loadingDir]);
 
   useEffect(() => {
+    let alive = true;
+    startup.sidebar.then(([initialMounts, initialClipboard, initialUndo]) => {
+      if (!alive) return;
+      setMounts(initialMounts);
+      setClipboard(current => current ?? initialClipboard);
+      setUndoRecords(current => current.length ? current : initialUndo);
+      setSidebarReady(true);
+    });
+    return () => { alive = false; };
+  }, [startup]);
+
+  // Coalesce the first directory batch and sidebar into one render. On slow
+  // filesystems keep navigation usable while the remaining data arrives.
+  useEffect(() => {
+    if (showShell) return;
+    const timer = window.setTimeout(() => setShowShell(true), 120);
+    return () => window.clearTimeout(timer);
+  }, [showShell]);
+
+  const shellVisible = showShell || (sidebarReady && (!loadingDir || rawEntries.length > 0));
+  useLayoutEffect(() => {
+    if (shellVisible) setShowShell(true);
+  }, [shellVisible]);
+
+  useLayoutEffect(() => {
     if (activeTab.viewer) {
       setLoadingDir(false);
       return;
@@ -377,6 +400,7 @@ export default function App() {
   }, [activeTab.id, activeTab.path, activeTab.viewer, showHidden, loadDirectory]);
 
   useEffect(() => {
+    if (isVirtualPath(activeTab.path)) return;
     const unlisten = listen<FsWatchBatch>("fs-watch-batch", (ev) => {
       if (ev.payload.watchedPath !== activeTab.path) return;
       if (refreshTimerRef.current) window.clearTimeout(refreshTimerRef.current);
@@ -390,14 +414,19 @@ export default function App() {
     };
   }, [activeTab.id, activeTab.path, showHidden, loadDirectory]);
 
-  useEffect(() => {
-    if (!startupDataReady || loadingDir || startupReported.current) return;
+  useLayoutEffect(() => {
+    if (!sidebarReady || !shellVisible || loadingDir || startupReported.current) return;
     let secondFrame = 0;
+    performance.mark("overfiles-commit");
     const firstFrame = requestAnimationFrame(() => {
       secondFrame = requestAnimationFrame(() => {
         if (startupReported.current) return;
         startupReported.current = true;
         performance.mark("overfiles-ready");
+        if (import.meta.env.DEV) {
+          const marks = performance.getEntriesByType("mark").filter(mark => mark.name.startsWith("overfiles-"));
+          api.startupCheckpoint(marks.map(mark => mark.name + "=" + Math.round(mark.startTime)).join(" "));
+        }
         api.markStartupReady().catch(() => {});
       });
     });
@@ -405,7 +434,7 @@ export default function App() {
       cancelAnimationFrame(firstFrame);
       cancelAnimationFrame(secondFrame);
     };
-  }, [startupDataReady, loadingDir, activeTab.path]);
+  }, [sidebarReady, shellVisible, loadingDir, activeTab.path]);
 
   const navigateTo = useCallback(
     (nextPath: string) => {
@@ -427,6 +456,15 @@ export default function App() {
     },
     [activeTab.id],
   );
+
+  // Remember the last real directory visited, for the "Last Visited Directory" startup option.
+  useEffect(() => {
+    if (activeTab.viewer || isVirtualPath(activeTab.path) || activeTab.path === settings?.general.lastVisitedPath) return;
+    const timer = window.setTimeout(() => {
+      updateSettings("general", { lastVisitedPath: activeTab.path });
+    }, 400);
+    return () => window.clearTimeout(timer);
+  }, [activeTab.path, activeTab.viewer, settings?.general.lastVisitedPath, updateSettings]);
 
   const goBack = useCallback(() => {
     setTabs((prev) =>
@@ -456,7 +494,7 @@ export default function App() {
   }, [activeTab.path, navigateTo]);
 
   const refresh = useCallback(() => {
-    directoryCache.current.clear();
+    directoryCache.clear();
     if (!activeTab.viewer) {
       loadDirectory(activeTab.id, activeTab.path, showHidden);
     }
@@ -579,7 +617,12 @@ export default function App() {
         .startFileOperation(opId, kind, sources, destDir, (ev) => {
           setActiveOp(ev);
           if (ev.status === "conflict" && ev.conflict) {
-            setConflictPrompt({ opId: ev.opId, info: ev.conflict });
+            const conflictDefault = settings?.fileOperations.conflictDefault ?? "ask";
+            if (conflictDefault !== "ask") {
+              api.resolveConflict(ev.opId, conflictDefault, false).catch(() => {});
+            } else {
+              setConflictPrompt({ opId: ev.opId, info: ev.conflict });
+            }
           } else if (ev.status === "completed") {
             setConflictPrompt((c) => (c?.opId === ev.opId ? null : c));
             setActiveOp(null);
@@ -618,10 +661,11 @@ export default function App() {
           toast.error(String(err));
         });
     },
-    [activeTab.id, activeTab.path, showHidden, clipboard, loadDirectory, refreshUndo, handleUndo],
+    [activeTab.id, activeTab.path, showHidden, clipboard, loadDirectory, refreshUndo, handleUndo, settings?.fileOperations],
   );
 
   useEffect(() => {
+    if (isVirtualPath(activeTab.path)) return;
     const unlisten = getCurrentWindow().onDragDropEvent((event) => {
       if (
         event.payload.type === "drop" &&
@@ -663,6 +707,10 @@ export default function App() {
     (paths: string[], forcePermanent = false) => {
       if (paths.length === 0) return;
       if (activeTab.path === VIRTUAL_TRASH || forcePermanent) {
+        if (settings && !settings.fileOperations.confirmPermanentDelete) {
+          runOp("delete", paths, null);
+          return;
+        }
         setConfirmDelete({
           title:
             paths.length === 1
@@ -672,11 +720,21 @@ export default function App() {
           actionLabel: "Delete Permanently",
           onConfirm: () => runOp("delete", paths, null),
         });
+      } else if (settings?.fileOperations.confirmTrash) {
+        setConfirmDelete({
+          title:
+            paths.length === 1
+              ? "Move this item to Trash?"
+              : `Move ${paths.length} items to Trash?`,
+          description: "You can restore items from the Trash later.",
+          actionLabel: "Move to Trash",
+          onConfirm: () => runOp("trash", paths, null),
+        });
       } else {
         runOp("trash", paths, null);
       }
     },
-    [activeTab.path, runOp],
+    [activeTab.path, runOp, settings?.fileOperations],
   );
 
   const handleEmptyTrash = useCallback(() => {
@@ -760,28 +818,46 @@ export default function App() {
   );
   const handleToggleHiddenFromMenu = useCallback(() => setShowHidden((v) => !v), []);
 
+  const openViaAssociation = useCallback(
+    (category: FileAssociationCategory, entry: FileEntry): boolean => {
+      const assoc = settings?.fileAssociations[category];
+      if (!assoc || assoc.mode !== "external") return false;
+      const openPromise = assoc.desktopId
+        ? api.openWithApp(entry.path, assoc.desktopId)
+        : api.openPath(entry.path);
+      openPromise.catch((err) => toast.error(String(err)));
+      return true;
+    },
+    [settings?.fileAssociations],
+  );
+
   const handleOpenEntry = useCallback(
     (entry: FileEntry, options?: { newTab?: boolean }) => {
       if (entry.kind === "directory") {
         if (options?.newTab) openInNewTab(entry.path);
         else navigateTo(entry.path);
       } else if (isImageEntry(entry)) {
+        if (openViaAssociation("images", entry)) return;
         const siblings =
           activeTab.path === VIRTUAL_HOME
             ? recentFiles.filter(isImageEntry)
-            : folderImages;
+            : sortedEntries.filter(isImageEntry);
         openViewerTab("image", entry, siblings);
       } else if (isVideoEntry(entry)) {
+        if (openViaAssociation("videos", entry)) return;
         const siblings =
           activeTab.path === VIRTUAL_HOME
             ? recentFiles.filter(isVideoEntry)
-            : folderVideos;
+            : sortedEntries.filter(isVideoEntry);
         openViewerTab("video", entry, siblings);
       } else if (isPdfEntry(entry)) {
+        if (openViaAssociation("pdf", entry)) return;
         openViewerTab("pdf", entry);
       } else if (isArchiveEntry(entry)) {
+        if (openViaAssociation("archives", entry)) return;
         openViewerTab("archive", entry);
       } else if (isTextEntry(entry)) {
+        if (openViaAssociation("text", entry)) return;
         openViewerTab("text", entry);
       } else {
         api.openPath(entry.path).catch((err) => toast.error(String(err)));
@@ -789,10 +865,10 @@ export default function App() {
     },
     [
       activeTab.path,
-      folderImages,
-      folderVideos,
+      sortedEntries,
       navigateTo,
       openInNewTab,
+      openViaAssociation,
       openViewerTab,
       recentFiles,
     ],
@@ -833,8 +909,8 @@ export default function App() {
   );
 
   const existingNames = useMemo(
-    () => new Set(rawEntries.map((e) => e.name.toLowerCase())),
-    [rawEntries],
+    () => createDialog ? new Set(rawEntries.map((e) => e.name.toLowerCase())) : undefined,
+    [rawEntries, createDialog],
   );
 
   const handleCreate = useCallback(
@@ -844,7 +920,7 @@ export default function App() {
         mode === "folder"
           ? await api.createFolder(activeTab.path, name)
           : await api.createFile(activeTab.path, name);
-      directoryCache.current.clear();
+      directoryCache.clear();
       refreshUndo();
       setRawEntries((prev) =>
         prev.some((item) => item.path === created.path) ? prev : [...prev, created],
@@ -888,6 +964,11 @@ export default function App() {
           target.tagName === "TEXTAREA" ||
           target.isContentEditable);
 
+      if ((e.ctrlKey || e.metaKey) && e.key === ",") {
+        e.preventDefault();
+        setSettingsOpen(true);
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "l") {
         e.preventDefault();
         setEditingPathSignal((n) => n + 1);
@@ -924,7 +1005,7 @@ export default function App() {
         return;
       }
 
-      if (inInput || activeTab.viewer || createDialog || propertiesEntry || confirmDelete || systemDialogOpen) return;
+      if (inInput || activeTab.viewer || createDialog || propertiesEntry || confirmDelete || systemDialogOpen || settingsOpen) return;
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "h") {
         e.preventDefault();
@@ -996,6 +1077,7 @@ export default function App() {
     propertiesEntry,
     confirmDelete,
     systemDialogOpen,
+    settingsOpen,
   ]);
 
   const handleSortHeaderClick = useCallback((field: SortField) => {
@@ -1029,14 +1111,17 @@ export default function App() {
       new Set(sortedEntries.filter(entry => !previous.has(entry.path)).map(entry => entry.path))),
     onOpenProperties: () => {
       if (selectionRef.current.size !== 1) return;
-      const entry = entriesByPath.get([...selectionRef.current][0]);
-      if (entry) setPropertiesEntry(entry);
+      const index = indexByPath.get([...selectionRef.current][0]);
+      if (index !== undefined) setPropertiesEntry(sortedEntries[index]);
     },
     onOpenSystemDialog: () => setSystemDialogOpen(true),
-  }), [handleCut, handleCopy, copyPathsToText, handleTrashOrDelete, runOp, sortedEntries, entriesByPath]);
+    onOpenSettings: () => setSettingsOpen(true),
+  }), [handleCut, handleCopy, copyPathsToText, handleTrashOrDelete, runOp, sortedEntries, indexByPath]);
   const unpinPath = useCallback((path: string) => {
     setPinnedPaths(previous => previous.filter(item => item !== path));
   }, []);
+
+  if (!shellVisible) return <div className="boot-status" role="status">Opening Overfiles…</div>;
 
   const canGoBack = activeTab.historyIndex > 0;
   const canGoForward = activeTab.historyIndex < activeTab.history.length - 1;
@@ -1045,8 +1130,6 @@ export default function App() {
 
   return (
     <div className="relative flex h-dvh w-screen flex-col overflow-hidden border border-black/10 bg-[#f2f2f2] text-neutral-900 dark:border-white/12 dark:bg-[#101010] dark:text-neutral-50">
-
-
       <TabBar
         tabs={tabs}
         activeTabId={activeTab.id}
@@ -1110,6 +1193,7 @@ export default function App() {
             onNavigate={navigateTo}
             onUnpin={unpinPath}
             onDropOnPath={handleDropOnPath}
+            density={settings?.appearance.density}
           />
         )}
 
@@ -1121,13 +1205,14 @@ export default function App() {
           }`}
         >
           {activeTab.viewer ? (
-            activeTab.viewer.kind === "image" ? (
+            <Suspense fallback={<div className="h-full w-full" />}>
+            {activeTab.viewer.kind === "image" ? (
               <PictureViewer
                 entry={activeTab.viewer.entry}
                 images={activeTab.viewer.siblings ?? [activeTab.viewer.entry]}
                 onSelectEntry={(next) => updateActiveViewerEntry(next)}
                 onSaved={(updated) => {
-                  directoryCache.current.clear();
+                  directoryCache.clear();
                   updateActiveViewerEntry(updated, true);
                 }}
               />
@@ -1135,9 +1220,8 @@ export default function App() {
               <VideoViewer
                 entry={activeTab.viewer.entry}
                 videos={activeTab.viewer.siblings ?? [activeTab.viewer.entry]}
-                mediaServer={mediaServer}
                 onSelectEntry={(next) => updateActiveViewerEntry(next)}
-                onRefreshCurrentDir={() => directoryCache.current.clear()}
+                onRefreshCurrentDir={() => directoryCache.clear()}
               />
             ) : activeTab.viewer.kind === "pdf" ? (
               <PdfViewer entry={activeTab.viewer.entry} />
@@ -1145,7 +1229,7 @@ export default function App() {
               <TextEditor
                 entry={activeTab.viewer.entry}
                 onSaved={(updated) => {
-                  directoryCache.current.clear();
+                  directoryCache.clear();
                   updateActiveViewerEntry(updated);
                 }}
               />
@@ -1158,9 +1242,10 @@ export default function App() {
                   if (opts?.newTab) openInNewTab(folder);
                   else navigateTo(folder);
                 }}
-                onRefreshCurrentDir={() => directoryCache.current.clear()}
+                onRefreshCurrentDir={() => directoryCache.clear()}
               />
-            )
+            )}
+            </Suspense>
           ) : activeTab.path === VIRTUAL_HOME ? (
             <HomeView
               xdg={xdg}
@@ -1174,6 +1259,7 @@ export default function App() {
             <FileViewport
               currentPath={activeTab.path}
               entries={sortedEntries}
+              indexMap={indexByPath}
               selectedPaths={selectedPaths}
               cutPaths={cutPaths}
               viewMode={viewMode}
@@ -1183,6 +1269,9 @@ export default function App() {
               pinnedPaths={pinnedPaths}
               hasClipboard={Boolean(clipboard && clipboard.paths.length > 0)}
               showHidden={showHidden}
+              openOnSingleClick={settings?.general.clickMode === "single"}
+              preferThumbnails={settings?.fileExplorer.thumbnailsEnabled ?? true}
+              density={settings?.appearance.density}
               onSelectionChange={handleSelectionChange}
               onOpenEntry={handleOpenEntry}
               onSortChange={handleSortHeaderClick}
@@ -1258,73 +1347,60 @@ export default function App() {
         </div>
       )}
 
-      {createDialog && (<CreateEntryDialog
-        open={createDialog !== null}
-        mode={createDialog ?? "folder"}
-        existingNames={existingNames}
-        onOpenChange={(o) => !o && setCreateDialog(null)}
-        onSubmit={(name) => handleCreate(createDialog, name)}
-      />)}
+      <Suspense fallback={null}>
+        {createDialog && (<CreateEntryDialog
+          open={createDialog !== null}
+          mode={createDialog ?? "folder"}
+          existingNames={existingNames}
+          onOpenChange={(o) => !o && setCreateDialog(null)}
+          onSubmit={(name) => handleCreate(createDialog, name)}
+        />)}
 
-      {conflictPrompt && (<ConflictDialog
-        conflict={conflictPrompt}
-        onResolve={(opId, action: ConflictAction, applyAll: boolean) => {
-          setConflictPrompt(null);
-          api.resolveConflict(opId, action, applyAll).catch(() => {});
-        }}
-      />)}
+        {conflictPrompt && (<ConflictDialog
+          conflict={conflictPrompt}
+          onResolve={(opId, action: ConflictAction, applyAll: boolean) => {
+            setConflictPrompt(null);
+            api.resolveConflict(opId, action, applyAll).catch(() => {});
+          }}
+        />)}
 
-      {propertiesEntry && (<PropertiesDialog
-        entry={propertiesEntry}
-        onClose={() => setPropertiesEntry(null)}
-        onUpdated={(updated) => {
-          const previousPath = propertiesEntry.path;
-          setRawEntries((prev) =>
-            prev.map((item) => (item.path === previousPath ? updated : item)),
-          );
-          setSelectedPaths((prev) => {
-            if (!prev.has(previousPath)) return prev;
-            const next = new Set(prev);
-            next.delete(previousPath);
-            next.add(updated.path);
-            return next;
-          });
-          setPropertiesEntry(updated);
-        }}
-      />)}
+        {propertiesEntry && (<PropertiesDialog
+          entry={propertiesEntry}
+          onClose={() => setPropertiesEntry(null)}
+          onUpdated={(updated) => {
+            const previousPath = propertiesEntry.path;
+            setRawEntries((prev) =>
+              prev.map((item) => (item.path === previousPath ? updated : item)),
+            );
+            setSelectedPaths((prev) => {
+              if (!prev.has(previousPath)) return prev;
+              const next = new Set(prev);
+              next.delete(previousPath);
+              next.add(updated.path);
+              return next;
+            });
+            setPropertiesEntry(updated);
+          }}
+        />)}
 
-      {systemDialogOpen && (<SystemDialog
-        open={systemDialogOpen}
-        onOpenChange={setSystemDialogOpen}
-        onNotify={(msg) => toast.success(msg)}
-      />)}
+        {systemDialogOpen && (<SystemDialog
+          open={systemDialogOpen}
+          onOpenChange={setSystemDialogOpen}
+          onNotify={(msg) => toast.success(msg)}
+        />)}
 
-      {confirmDelete && (<GlassDialog
-        alert
-        open={Boolean(confirmDelete)}
-        onOpenChange={(o) => !o && setConfirmDelete(null)}
-      >
-        <GlassDialogContent>
-          <GlassDialogTitle>{confirmDelete?.title}</GlassDialogTitle>
-          <GlassDialogDescription>
-            {confirmDelete?.description}
-          </GlassDialogDescription>
-          <GlassDialogFooter>
-            <GlassDialogClose onClick={() => setConfirmDelete(null)}>
-              Cancel
-            </GlassDialogClose>
-            <GlassDialogClose
-              variant="solid"
-              onClick={() => {
-                confirmDelete?.onConfirm();
-                setConfirmDelete(null);
-              }}
-            >
-              {confirmDelete?.actionLabel}
-            </GlassDialogClose>
-          </GlassDialogFooter>
-        </GlassDialogContent>
-      </GlassDialog>)}
+        {settingsOpen && settings && (
+          <SettingsView
+            settings={settings}
+            onUpdate={updateSettings}
+            onReset={resetSettingsStore}
+            onClose={() => setSettingsOpen(false)}
+          />
+        )}
+        {confirmDelete && (
+          <ConfirmDialog {...confirmDelete} onClose={() => setConfirmDelete(null)} />
+        )}
+      </Suspense>
 
       <GlassToaster side="bottom" align="end" />
     </div>

@@ -23,9 +23,11 @@ import type {
   ZipListing,
 } from "@/types/explorer";
 import { VIRTUAL_HOME, VIRTUAL_RECENT, VIRTUAL_TRASH } from "@/types/explorer";
+import type { Settings } from "@/types/settings";
 
 export const api = {
   markStartupReady: () => invoke<number>("mark_startup_ready"),
+  startupCheckpoint: (label: string) => invoke<void>("startup_checkpoint", { label }).catch(() => {}),
   getInitialPath: () => invoke<string | null>("get_initial_path"),
   getXdgDirs: () => invoke<XdgDirs>("get_xdg_dirs"),
   listMounts: () => invoke<MountInfo[]>("list_mounts"),
@@ -66,6 +68,7 @@ export const api = {
     });
   },
 
+  cancelSearch: (searchId: number) => invoke<void>("cancel_search", { searchId }),
   watchDirectory: (path: string) => invoke<void>("watch_directory", { path }),
   createFolder: (parent: string, name: string) =>
     invoke<FileEntry>("cmd_create_folder", { parent, name }),
@@ -156,6 +159,12 @@ export const api = {
   installDesktopEntry: (setDefault: boolean) =>
     invoke<string>("install_desktop_entry", { setDefault }),
   pathExists: (path: string) => invoke<boolean>("path_exists", { path }),
+
+  getSettings: () => invoke<Settings>("get_settings"),
+  saveSettings: (settings: Settings) => invoke<Settings>("save_settings", { settings }),
+  resetSettings: () => invoke<Settings>("reset_settings"),
+  getConfigDir: () => invoke<string>("get_config_dir"),
+  clearThumbnailCache: () => invoke<void>("clear_thumbnail_cache"),
 };
 
 export function thumbUrl(path: string, size = 192, version?: number | null): string {

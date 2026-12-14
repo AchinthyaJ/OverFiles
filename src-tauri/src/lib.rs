@@ -5,6 +5,7 @@ mod media_ops;
 mod models;
 mod mounts;
 mod pdf_ops;
+pub mod settings;
 mod thumbnails;
 mod trash;
 mod util;
@@ -18,7 +19,7 @@ use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::Instant;
 
 use tauri::http::{
@@ -41,6 +42,7 @@ use crate::models::{
     ZipEntryPreview, ZipListing,
 };
 use crate::pdf_ops::PdfService;
+use crate::settings::{Settings, SettingsStore};
 use crate::thumbnails::ThumbnailService;
 use crate::util::{detect_mime, percent_decode};
 use crate::watcher::WatchService;
@@ -52,24 +54,36 @@ static STARTUP_MS: OnceLock<u64> = OnceLock::new();
 fn mark_startup_ready() -> u64 {
     *STARTUP_MS.get_or_init(|| {
         let ms = PROCESS_START.get().map(|t| t.elapsed().as_millis() as u64).unwrap_or(0);
-        eprintln!("[Overfiles] Startup to ready: {ms} ms (target < 4000 ms)");
+        eprintln!("[Overfiles] Startup to ready: {ms} ms (target < 1000 ms)");
         ms
     })
+}
+
+#[tauri::command]
+fn startup_checkpoint(label: String) {
+    let ms = PROCESS_START.get().map(|t| t.elapsed().as_millis() as u64).unwrap_or(0);
+    eprintln!("[Overfiles] checkpoint {label}: {ms} ms");
 }
 
 pub struct AppState {
     pub ops: Arc<OperationState>,
     pub thumbs: Arc<ThumbnailService>,
-    pub pdfs: Arc<PdfService>,
-    pub media_server: MediaServerInfo,
+    pub pdfs: Arc<LazyLock<PdfService>>,
+    pub media_server: OnceLock<MediaServerInfo>,
     pub clipboard: Arc<ClipboardManager>,
-    pub watcher: Arc<WatchService>,
+    pub watcher: OnceLock<Arc<WatchService>>,
     pub initial_path: Option<String>,
+    pub settings: Arc<SettingsStore>,
 }
 
 #[tauri::command]
 fn get_media_server_info(state: State<'_, AppState>) -> MediaServerInfo {
-    state.media_server.clone()
+    state.media_server.get_or_init(|| {
+        http_media::start_media_server().unwrap_or(MediaServerInfo {
+            port: 0,
+            token: String::new(),
+        })
+    }).clone()
 }
 
 #[tauri::command]
@@ -78,8 +92,10 @@ fn get_initial_path(state: State<'_, AppState>) -> Option<String> {
 }
 
 #[tauri::command]
-fn get_xdg_dirs() -> XdgDirs {
-    xdg::detect_xdg_dirs()
+async fn get_xdg_dirs() -> Result<XdgDirs, String> {
+    tokio::task::spawn_blocking(xdg::detect_xdg_dirs)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -130,8 +146,20 @@ async fn search_directory(
 }
 
 #[tauri::command]
-fn watch_directory(state: State<'_, AppState>, path: String) -> Result<(), String> {
-    state.watcher.watch_directory(&path)
+fn cancel_search(state: State<'_, AppState>, search_id: u64) {
+    if let Ok(mut searches) = state.ops.search_cancels.lock() {
+        if let Some(cancel) = searches.remove(&search_id) {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+#[tauri::command]
+fn watch_directory(app: AppHandle, state: State<'_, AppState>, path: String) -> Result<(), String> {
+    if path.starts_with("overfiles://") && state.watcher.get().is_none() {
+        return Ok(());
+    }
+    state.watcher.get_or_init(|| WatchService::new(app)).watch_directory(&path)
 }
 
 #[tauri::command]
@@ -444,6 +472,31 @@ fn read_rss_bytes() -> u64 {
     pages.saturating_mul(page_size.max(4096))
 }
 
+#[tauri::command]
+fn get_settings(state: State<'_, AppState>) -> Settings {
+    state.settings.get()
+}
+
+#[tauri::command]
+fn save_settings(state: State<'_, AppState>, settings: Settings) -> Result<Settings, String> {
+    state.settings.save(settings)
+}
+
+#[tauri::command]
+fn reset_settings(state: State<'_, AppState>) -> Result<Settings, String> {
+    state.settings.reset()
+}
+
+#[tauri::command]
+fn get_config_dir() -> String {
+    settings::config_dir_path()
+}
+
+#[tauri::command]
+fn clear_thumbnail_cache(state: State<'_, AppState>) -> Result<(), String> {
+    settings::clear_dir(&state.thumbs.cache_dir())
+}
+
 fn parse_byte_range(header: &str, total: u64) -> Option<(u64, u64)> {
     let spec = header.trim().strip_prefix("bytes=")?;
     let first = spec.split(',').next()?.trim();
@@ -492,7 +545,7 @@ pub fn run() {
 
     let thumbs = Arc::new(ThumbnailService::new());
     let thumbs_proto = thumbs.clone();
-    let pdfs = Arc::new(PdfService::new());
+    let pdfs: Arc<LazyLock<PdfService>> = Arc::new(LazyLock::new(PdfService::new));
     let pdfs_proto = pdfs.clone();
 
     tauri::Builder::default()
@@ -738,29 +791,31 @@ pub fn run() {
             });
         })
         .setup(move |app| {
-            let watcher = WatchService::new(app.handle().clone());
-            let media_server = http_media::start_media_server().unwrap_or(MediaServerInfo {
-                port: 0,
-                token: String::new(),
-            });
+            eprintln!(
+                "[Overfiles] checkpoint rust-setup-start: {} ms",
+                PROCESS_START.get().map(|t| t.elapsed().as_millis()).unwrap_or(0)
+            );
             app.manage(AppState {
                 ops: Arc::new(OperationState::new()),
                 thumbs: thumbs.clone(),
                 pdfs: pdfs.clone(),
-                media_server,
+                media_server: OnceLock::new(),
                 clipboard: Arc::new(ClipboardManager::new()),
-                watcher,
+                watcher: OnceLock::new(),
                 initial_path,
+                settings: Arc::new(SettingsStore::load()),
             });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             mark_startup_ready,
+            startup_checkpoint,
             get_initial_path,
             get_xdg_dirs,
             list_mounts,
             list_directory,
             search_directory,
+            cancel_search,
             watch_directory,
             cmd_create_folder,
             cmd_create_file,
@@ -799,6 +854,11 @@ pub fn run() {
             set_default_app,
             path_exists,
             get_system_metrics,
+            get_settings,
+            save_settings,
+            reset_settings,
+            get_config_dir,
+            clear_thumbnail_cache,
         ])
         .run(tauri::generate_context!())
         .expect("error while running overfiles application");

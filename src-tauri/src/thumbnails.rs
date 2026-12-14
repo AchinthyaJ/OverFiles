@@ -28,6 +28,10 @@ impl ThumbnailService {
         }
     }
 
+    pub fn cache_dir(&self) -> PathBuf {
+        self.cache_dir.clone()
+    }
+
     pub async fn get_or_generate(&self, path: &Path, max_size: u32) -> Result<(Vec<u8>, String), String> {
         let ext = path
             .extension()

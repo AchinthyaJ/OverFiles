@@ -20,7 +20,6 @@ import type { FileEntry, MediaServerInfo, SubtitleTrackInfo } from "@/types/expl
 interface VideoViewerProps {
   entry: FileEntry;
   videos: FileEntry[];
-  mediaServer: MediaServerInfo | null;
   onSelectEntry: (entry: FileEntry) => void;
   onRefreshCurrentDir?: () => void;
 }
@@ -99,7 +98,6 @@ function formatDuration(seconds: number): string {
 export function VideoViewer({
   entry,
   videos,
-  mediaServer,
   onSelectEntry,
   onRefreshCurrentDir,
 }: VideoViewerProps) {
@@ -128,15 +126,11 @@ export function VideoViewer({
   const [loadError, setLoadError] = useState(false);
   const [useTranscode, setUseTranscode] = useState(false);
   const [transcodeStart, setTranscodeStart] = useState(0);
-  const [localServer, setLocalServer] = useState<MediaServerInfo | null>(mediaServer);
+  const [localServer, setLocalServer] = useState<MediaServerInfo | null>(null);
 
   useEffect(() => {
-    if (mediaServer && mediaServer.port > 0) {
-      setLocalServer(mediaServer);
-      return;
-    }
     api.getMediaServerInfo().then(setLocalServer).catch(() => {});
-  }, [mediaServer]);
+  }, []);
 
   const [tracks, setTracks] = useState<SubtitleTrackInfo[]>([]);
   const [activeTrackId, setActiveTrackId] = useState<string | null>(null);

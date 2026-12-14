@@ -4,6 +4,8 @@
 const callbacks = new Map(); let nextCallback = 1;
 const entries = Array.from({length:10000}, (_, i) => ({path:`/fixture/file_${String(i).padStart(5,'0')}.txt`,name:`file_${String(i).padStart(5,'0')}.txt`,kind:'file',size:100,modifiedMs:1700000000000,mimeType:'text/plain',extension:'txt',isHidden:false,isSymlink:false,isExecutable:false,hasThumbnail:false,permissionsText:'rw-r--r--',mode:420,owner:'fixture',group:'fixture',createdMs:null,accessedMs:null,symlinkTarget:null,isReadOnly:false,trashOriginalPath:null,trashDeletedAtMs:null,trashInfoName:null}));
 window.__fixtureErrors = [];
+window.__calls = [];
+const startup = new URLSearchParams(location.search).get("startup");
 window.addEventListener('error', e => window.__fixtureErrors.push(e.message));
 window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {unregisterListener(){}};
 window.__TAURI_INTERNALS__ = {
@@ -12,16 +14,23 @@ window.__TAURI_INTERNALS__ = {
   unregisterCallback(id){callbacks.delete(id);},
   convertFileSrc(path){return path;},
   async invoke(cmd,args={}) {
+    window.__calls.push({cmd, path:args.path, hidden:args.showHidden});
     switch(cmd){
+      case 'get_settings': return startup ? {
+        general: {startupLocation:startup, customStartupPath:'/custom', lastVisitedPath:'/previous', clickMode:'double'},
+        appearance: {theme:'system', sidebarWidth:228, density:'comfortable', accentColor:'#0ea5e9', uiScale:1},
+        fileExplorer: {defaultSortField:'name', defaultSortDirection:'asc', defaultView:'details', showHidden:true},
+        fileOperations: {}, fileAssociations: {}
+      } : null;
       case 'get_xdg_dirs': return {home:'/fixture',documents:'/fixture',downloads:'/fixture',desktop:null,pictures:null,music:null,videos:null,trash:'/trash'};
-      case 'get_initial_path': return '/fixture';
+      case 'get_initial_path': return startup && startup !== 'cli' ? null : '/fixture';
       case 'list_mounts': return [];
       case 'list_undo_records': return [];
       case 'clipboard_get': return null;
       case 'path_exists': return true;
       case 'mark_startup_ready': return performance.now();
       case 'list_directory': {
-        const data = args.path.startsWith('overfiles:') ? [] : entries.map(e => ({...e,path:args.path+'/'+e.name}));
+        const data = args.path.startsWith('overfiles:') ? [] : (startup ? entries.slice(0,3) : entries).map(e => ({...e,path:args.path+'/'+e.name}));
         args.onChunk.onmessage({requestId:args.requestId,path:args.path,entries:data,done:true,totalSoFar:data.length,elapsedMs:1});
         return;
       }

@@ -107,8 +107,10 @@ pub async fn list_directory_stream(
         }
     }
 
-    let path_clone = path.clone();
-    tokio::task::spawn_blocking(move || {
+    let path_clone = path;
+    let worker_cancel = cancel.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let cancel = worker_cancel;
         let start = Instant::now();
 
         if path_clone == "overfiles://trash" {
@@ -152,13 +154,11 @@ pub async fn list_directory_stream(
                 return Ok(());
             }
             let Ok(dir_entry) = item else { continue };
-            let entry_path = dir_entry.path();
-            let file_name = dir_entry.file_name();
-            let is_hidden = file_name.to_string_lossy().starts_with('.');
-            if !show_hidden && is_hidden {
+            if !show_hidden && dir_entry.file_name().as_encoded_bytes().starts_with(b".") {
                 continue;
             }
-            let Ok(meta) = fs::symlink_metadata(&entry_path) else {
+            let entry_path = dir_entry.path();
+            let Ok(meta) = dir_entry.metadata() else {
                 continue;
             };
             // Avoid magic-byte disk reads during directory enumeration for peak speed
@@ -197,8 +197,14 @@ pub async fn list_directory_stream(
         }
         Ok(())
     })
-    .await
-    .map_err(|e| e.to_string())?
+    .await;
+    // Tab and breadcrumb IDs accumulate over time. Never remove a newer request.
+    if let Ok(mut map) = state.dir_cancels.lock() {
+        if map.get(&tab_id).is_some_and(|flag| Arc::ptr_eq(flag, &cancel)) {
+            map.remove(&tab_id);
+        }
+    }
+    result.map_err(|e| e.to_string())?
 }
 
 pub async fn search_directory_stream(
@@ -246,7 +252,7 @@ pub async fn search_directory_stream(
             }
             let Ok(rd) = fs::read_dir(&dir) else { continue };
             for item in rd.flatten() {
-                if cancel.load(Ordering::Relaxed) || matched_total >= MAX_RESULTS {
+                if cancel.load(Ordering::Relaxed) || matched_total >= MAX_RESULTS || scanned >= MAX_SCAN {
                     break;
                 }
                 scanned += 1;
@@ -255,15 +261,15 @@ pub async fn search_directory_stream(
                 if !show_hidden && name_str.starts_with('.') {
                     continue;
                 }
-                let path = item.path();
-                let Ok(meta) = fs::symlink_metadata(&path) else { continue };
-
-                if meta.is_dir() && !meta.file_type().is_symlink() {
-                    queue.push_back(path.clone());
+                // Linux usually supplies the file type in readdir. Only stat hits,
+                // and never follow symlinks while descending the directory tree.
+                if item.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    queue.push_back(item.path());
                 }
 
                 if name_str.to_ascii_lowercase().contains(&q_lower) {
-                    batch.push(build_file_entry(&path, &meta, false));
+                    let Ok(meta) = item.metadata() else { continue };
+                    batch.push(build_file_entry(&item.path(), &meta, false));
                     matched_total += 1;
                     if batch.len() >= 30 {
                         let send_vec = std::mem::replace(&mut batch, Vec::with_capacity(40));

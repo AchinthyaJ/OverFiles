@@ -294,3 +294,54 @@ fn test_read_and_save_text_file() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn directory_stream_preserves_links_and_cleans_up_requests() {
+    use crate::fs_ops::{list_directory_stream, search_directory_stream, OperationState};
+    use std::sync::Arc;
+    use tauri::ipc::{Channel, InvokeResponseBody};
+
+    let root = std::env::temp_dir().join(format!("overfiles-list-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(root.join("folder")).unwrap();
+    fs::write(root.join("folder/report.txt"), b"contents").unwrap();
+    fs::write(root.join(".report-hidden"), b"hidden").unwrap();
+    std::os::unix::fs::symlink("folder", root.join("alias")).unwrap();
+
+    let state = Arc::new(OperationState::new());
+    let path = root.to_string_lossy().into_owned();
+    fn capture<T>() -> (Channel<T>, std::sync::mpsc::Receiver<serde_json::Value>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let channel = Channel::new(move |body| {
+            if let InvokeResponseBody::Json(data) = body {
+                tx.send(serde_json::from_str(&data).unwrap()).unwrap();
+            }
+            Ok(())
+        });
+        (channel, rx)
+    }
+
+    let (channel, rx) = capture();
+    list_directory_stream(state.clone(), "test-tab".into(), path.clone(), 1, false, channel)
+        .await
+        .unwrap();
+    let batch = rx.try_recv().unwrap();
+    assert_eq!(batch["done"], true);
+    let entries = batch["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    let link = entries.iter().find(|e| e["name"] == "alias").unwrap();
+    assert_eq!(link["kind"], "directory");
+    assert_eq!(link["isSymlink"], true);
+    assert!(state.dir_cancels.lock().unwrap().is_empty());
+
+    let (results, rx) = capture();
+    search_directory_stream(state, path, "REPORT".into(), 2, false, results)
+        .await
+        .unwrap();
+    let batch = rx.try_recv().unwrap();
+    assert_eq!(batch["done"], true);
+    let hits = batch["entries"].as_array().unwrap();
+    assert_eq!(hits.len(), 1, "skip hidden files and never recurse into symlinks");
+    assert_eq!(hits[0]["name"], "report.txt");
+    fs::remove_dir_all(root).unwrap();
+}

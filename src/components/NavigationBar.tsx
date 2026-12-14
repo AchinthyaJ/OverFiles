@@ -172,7 +172,6 @@ export const NavigationBar = memo(function NavigationBar({
   const [pathError, setPathError] = useState(false);
   const [dragOverCrumb, setDragOverCrumb] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const searchResultsMap = useRef<Map<string, FileEntry>>(new Map());
 
   useEffect(() => {
     setPathDraft(currentPath);
@@ -210,11 +209,12 @@ export const NavigationBar = memo(function NavigationBar({
   // Search layers for GlassSearch (36px row height)
   const searchLayers: GlassSearchLayer[] = useMemo(() => {
     const localItems: GlassSearchItem[] = entries.slice(0, 300).map((entry) => {
-      searchResultsMap.current.set(entry.path, entry);
+
       return {
         value: entry.path,
         label: entry.name,
         description: entry.kind === "directory" ? "Folder" : entry.mimeType,
+        onSelect: () => onOpenSearchHit(entry),
         keywords: entry.extension ? [entry.extension] : undefined,
       };
     });
@@ -248,17 +248,20 @@ export const NavigationBar = memo(function NavigationBar({
                 resolve(found);
               }
             };
-            signal.addEventListener("abort", finish, { once: true });
+            signal.addEventListener("abort", () => {
+              if (!settled) api.cancelSearch(searchId).catch(() => {});
+              finish();
+            }, { once: true });
 
             api
               .searchDirectory(currentPath, query, searchId, showHidden, (hit) => {
                 if (signal.aborted) return;
                 for (const entry of hit.entries) {
-                  searchResultsMap.current.set(entry.path, entry);
                   found.push({
                     value: entry.path,
                     label: entry.name,
                     description: entry.path,
+                    onSelect: () => onOpenSearchHit(entry),
                   });
                 }
                 if (hit.done) finish();
@@ -269,7 +272,7 @@ export const NavigationBar = memo(function NavigationBar({
     }
 
     return layers;
-  }, [entries, currentPath, showHidden]);
+  }, [entries, currentPath, showHidden, onOpenSearchHit]);
 
   const leadingIcon =
     currentPath === VIRTUAL_HOME
@@ -431,12 +434,6 @@ export const NavigationBar = memo(function NavigationBar({
         layers={searchLayers}
         tempo="quick"
         className="w-64 shrink-0 bg-white/80 dark:bg-white/10 lg:w-72"
-        onAction={(item) => {
-          const hit = searchResultsMap.current.get(item.value);
-          if (hit) {
-            onOpenSearchHit(hit);
-          }
-        }}
       />
     </div>
   );

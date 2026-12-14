@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
-export type GlassSearchItem = {value: string; label: string; description?: string; icon?: ReactNode; keywords?: string[]; disabled?: boolean};
+export type GlassSearchItem = {onSelect?: () => void; value: string; label: string; description?: string; icon?: ReactNode; keywords?: string[]; disabled?: boolean};
 export type GlassSearchLayer = {value: string; label: string; icon: ReactNode; items?: GlassSearchItem[]; search?: (query: string, signal: AbortSignal) => Promise<GlassSearchItem[]>};
 type Row = {item: GlassSearchItem; layer: GlassSearchLayer};
 type Props = {layers: GlassSearchLayer[]; label: string; placeholder?: string; onAction?: (item: GlassSearchItem, layer: GlassSearchLayer) => unknown; onQueryChange?: (query: string) => void; className?: string; material?: string; tempo?: string; limit?: number};
@@ -28,7 +28,7 @@ export function GlassSearch({layers, label, placeholder, onAction, onQueryChange
   }, [local, remote, limit]);
   useEffect(() => {
     const controller = new AbortController();
-    setRemote([]); setActive(0); setError('');
+    setRemote(prev => prev.length ? [] : prev); setActive(0); setError('');
     if (!query.trim()) { setBusy(false); return; }
     const searches = layers.filter(layer => layer.search);
     setBusy(searches.length > 0);
@@ -54,7 +54,7 @@ export function GlassSearch({layers, label, placeholder, onAction, onQueryChange
     return () => document.removeEventListener('pointerdown', close);
   }, [open]);
   const choose = async (row: Row) => {
-    try { await onAction?.(row.item, row.layer); setQuery(''); onQueryChange?.(''); setOpen(false); }
+    try { row.item.onSelect?.(); await onAction?.(row.item, row.layer); setQuery(''); onQueryChange?.(''); setOpen(false); }
     catch { setError('Could not open this result'); }
   };
   const shown = open && Boolean(query.trim());

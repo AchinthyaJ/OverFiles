@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -12,11 +12,38 @@ use crate::xdg::{xdg_cache_home, xdg_data_home};
 
 const MEM_CACHE_CAP: usize = 48;
 
+/// O(1) get/put LRU-ish cache: a HashMap for lookup plus a VecDeque that
+/// only tracks insertion order, so eviction never has to scan page bytes.
+#[derive(Default)]
+struct PageMemCache {
+    entries: HashMap<String, Vec<u8>>,
+    order: VecDeque<String>,
+}
+
+impl PageMemCache {
+    fn get(&self, key: &str) -> Option<Vec<u8>> {
+        self.entries.get(key).cloned()
+    }
+
+    fn put(&mut self, key: String, bytes: Vec<u8>) {
+        if self.entries.contains_key(&key) {
+            return;
+        }
+        if self.order.len() >= MEM_CACHE_CAP {
+            if let Some(oldest) = self.order.pop_front() {
+                self.entries.remove(&oldest);
+            }
+        }
+        self.order.push_back(key.clone());
+        self.entries.insert(key, bytes);
+    }
+}
+
 pub struct PdfService {
     cache_dir: PathBuf,
     annotations_dir: PathBuf,
     semaphore: Arc<Semaphore>,
-    mem_cache: Arc<Mutex<VecDeque<(String, Vec<u8>)>>>,
+    mem_cache: Arc<Mutex<PageMemCache>>,
 }
 
 impl PdfService {
@@ -29,7 +56,7 @@ impl PdfService {
             cache_dir,
             annotations_dir,
             semaphore: Arc::new(Semaphore::new(4)),
-            mem_cache: Arc::new(Mutex::new(VecDeque::with_capacity(MEM_CACHE_CAP))),
+            mem_cache: Arc::new(Mutex::new(PageMemCache::default())),
         }
     }
 
@@ -44,19 +71,12 @@ impl PdfService {
     }
 
     fn mem_get(&self, key: &str) -> Option<Vec<u8>> {
-        let guard = self.mem_cache.lock().ok()?;
-        guard.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())
+        self.mem_cache.lock().ok()?.get(key)
     }
 
     fn mem_put(&self, key: String, bytes: Vec<u8>) {
         if let Ok(mut guard) = self.mem_cache.lock() {
-            if guard.iter().any(|(k, _)| k == &key) {
-                return;
-            }
-            if guard.len() >= MEM_CACHE_CAP {
-                guard.pop_front();
-            }
-            guard.push_back((key, bytes));
+            guard.put(key, bytes);
         }
     }
 
@@ -166,12 +186,7 @@ impl PdfService {
                     let dest = cache_dir.join(format!("{pkey}.jpg"));
                     let _ = fs::rename(&fpath, &dest);
                     if let Ok(mut guard) = mem_cache.lock() {
-                        if !guard.iter().any(|(k, _)| k == &pkey) {
-                            if guard.len() >= MEM_CACHE_CAP {
-                                guard.pop_front();
-                            }
-                            guard.push_back((pkey, bytes.clone()));
-                        }
+                        guard.put(pkey, bytes.clone());
                     }
                     if pnum == page_clamped {
                         target_bytes = Some(bytes);

@@ -1,70 +1,79 @@
-# Development performance
+# Overfiles performance
 
-Run `pnpm tauri dev`. No release package was built for this optimization.
+## Measuring launch on Linux
 
-## Measuring startup
+Build the desktop executable, then run the benchmarks from the project root in a graphical session.
 
-The terminal and Linux Integration & Telemetry dialog report **Startup to Ready**:
-native process initialization through the initial directory/Home data, shortcuts,
-mounts, and clipboard request settling, followed by a React paint opportunity.
-This fixed measurement excludes compilation, Vite server startup, and independently
-loaded thumbnails. Slow or disconnected filesystems can still affect it.
+```sh
+pnpm build
+cargo build --locked --manifest-path src-tauri/Cargo.toml --release --features tauri/custom-protocol --bin overfiles
+python3 tests/benchmark-startup.py --verbose
+python3 tests/browser-smoke.py --dist
+```
 
-During this work, the animated version measured 17,278 ms. Static controls measured
-4,026 ms on their first dependency rebuild and 2,991 ms on a repeat launch. After
-switching to static SVG icons, a launch with rebuilt dependencies measured 3,657 ms.
-After removing hidden-dialog mounts and stabilizing toolbar actions, the final
-repeat development launch measured 2,589 ms. These are observations on this
-machine, not a guarantee for every filesystem or
-hardware configuration.
+The startup benchmark opens a fresh process three times for each case, alternating
+between Home, a temporary folder with 100 files, and one with 10,000 files. It
+uses a temporary settings directory, retains the desktop’s recent-file list and
+mounts, and closes only the windows it launches. Use `--runs 5` for more samples.
+The filesystem cache is left intact. Run the tests after compilation finishes.
 
-## Runtime changes
+**Wall time** begins just before launching the process. **Startup to Ready** in
+the app begins at Rust initialization. Both finish when the initial listing or
+Home data, shortcuts, mounts, clipboard, and undo requests have settled and React
+has committed the interface with two animation frame callbacks. The timing
+includes a paint opportunity. Thumbnail decoding can continue afterward.
 
-- CSS surfaces replace WebGL glass, canvas drawing, springs, and decorative motion.
-  Menus and dialogs retain UI SDK keyboard/focus behavior.
-- Compact top controls use 9–12 px corners, 18 px icons, and 13–14 px text. Navigation
-  groups measure 38 px high, including padding and borders.
-- Fifty icons share one 39,016-byte SVG sprite. `StaticIcon` and file icons are
-  memoized; there is no icon JavaScript package in the runtime import graph.
-  Regenerate the sprite with `pnpm icons:generate` after editing `scripts/icons.json`.
-- Vite preoptimizes known dependencies and warms the source graph. Tailwind scans
-  only active app/UI sources, excluding the old animation library and build output.
-- Independent startup requests and asynchronous GTK clipboard callbacks avoid
-  holding up the native event loop while waiting on external work.
-- Directory metadata is cached for immediate revisits and always revalidated.
-  Retention is bounded to eight directories and 40,000 entries. Background refresh
-  preserves selection; stale responses and watcher timers are invalidated.
-- Selection uses a path index. Virtualized scrolling and marquee updates are
-  coalesced to frames. File selection has no color transition.
-- Toolbar actions have stable identities; hidden dialogs are unmounted. Selecting
-  another file does not rebuild unchanged toolbars and sidebar contents.
+## Local release results
+
+These are median wall times for three launches per case on the same Linux
+desktop, with the compiler idle. The one-second goal remains unmet.
+
+| Initial location | Before | After | Reduction |
+| --- | ---: | ---: | ---: |
+| Home | 2,152 ms | 1,486 ms | 31% |
+| 100 files | 2,249 ms | 1,734 ms | 23% |
+| 10,000 files | 2,498 ms | 2,121 ms | 15% |
+
+The WebKit smoke test rendered 27 rows for 10,000 files in both runs. One
+selection through two animation frames took 99 ms before and 73 ms afterward.
+This single interaction is a spot check and can vary with system load.
+
+## What runs at startup
+
+- The app requests preferences, the command-line path, shortcuts, mounts, undo
+  history and clipboard data concurrently. It selects the initial path before
+  requesting any listing. A command-line folder takes priority over preferences.
+- The first listing and sidebar normally appear together. If either takes more
+  than 120 ms after mounting, the shell can appear while data loads. The ready
+  signal still waits for completion.
+- Toolbar buttons use native elements with keyboard navigation. The menu code
+  loads on interaction. Dialogs and viewers load when opened. The media server,
+  PDF cache and filesystem watcher initialize on demand.
+- The initial minified JavaScript dropped from 503,518 to 342,685 bytes.
+  The SVG sprite can be regenerated with `pnpm icons:generate`.
+
+## Browsing and search
+
+- The active listing and directory cache share the completed entry array.
+  The cache retains up to eight directories and 40,000 entries, with at most
+  20,000 entries per directory. Revisits revalidate cached listings.
+- Virtual rows, keyboard navigation and selection share one index by path.
+  Image and video lists and filename collision sets are built when needed.
+- Recursive search checks directory entry types first and reads metadata for
+  matching names. Clearing or replacing a query cancels the old scan.
 
 ## Verification
 
-```
-node node_modules/typescript/bin/tsc --noEmit -p tsconfig.app.json
-node node_modules/typescript/bin/tsc --noEmit -p tsconfig.node.json
-cargo test --manifest-path src-tauri/Cargo.toml --lib -- --test-threads=1 --nocapture
+```sh
+cargo test --locked --manifest-path src-tauri/Cargo.toml --lib -- --test-threads=1 --nocapture
 ```
 
-All six Rust tests passed. Metadata enumeration of 10,000 files took 77.48 ms;
-a thumbnail cache hit took 0.118 ms. These are backend timings.
+The WebKit smoke test uses a mocked filesystem and the system WebKitWebDriver.
+It checks startup preferences, a 10,000-file listing, virtualization, selection,
+keyboard navigation, search, menus, the create dialog, and scrolling. It saves
+a screenshot to `/tmp/overfiles-ui-smoke.png`. For a running development server,
+omit `--dist`. Development timing includes Vite module loading and React's
+development checks.
 
-With a development server running, `python3 tests/browser-smoke.py` uses the
-system WebKitWebDriver and an isolated mock filesystem. It checks a 10,000-file
-listing, virtualization, selection, search, menus, create-dialog opening/closing,
-scrolling, compact control geometry, and the absence of canvas rendering. The
-fixture performs no real native file operations. The test also reports selection
-through two animation frames; this is not zero latency or a hardware-independent
-benchmark. Its screenshot is saved to `/tmp/overfiles-ui-smoke.png`.
-
-## Future AppImage size limit
-
-No AppImage was built, so final bundle size remains unverified. The release profile
-uses thin LTO, one codegen unit, and stripped debug symbols while retaining speed
-optimization. When packaging is explicitly wanted, `pnpm package:appimage` builds
-only the AppImage and then fails if any resulting image is 100,000,000 bytes or
-larger. `pnpm check:appimage-size path/to/app.AppImage` checks an existing artifact.
-The gate was checked at both sides of the exact limit. Dependency libraries in the
-AppImage must be measured at packaging time; frontend asset size alone is not the
-AppImage size.
+For packaged builds, `pnpm package:appimage` checks the 100,000,000-byte size
+limit. Use `pnpm check:appimage-size path/to/app.AppImage` for an existing image.
